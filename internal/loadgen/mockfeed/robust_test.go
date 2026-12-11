@@ -207,17 +207,25 @@ func TestStuckClientIsDroppedAtTheWriteTimeout(t *testing.T) {
 // queued by the read loop, not written by it, so they need a bound of their
 // own.
 func TestClientThatNeverReadsItsAnswersIsDropped(t *testing.T) {
-	tf := startFeed(t, func(c *Config) { c.Symbols, c.Rate = 1000, 1 })
+	// The writer's write timeout would drop this client as well; a minute keeps
+	// it out of the test, so only the reply limit can drop the client in time.
+	tf := startFeed(t, func(c *Config) { c.Symbols, c.Rate = 1000, 1 },
+		func(f *Feed) { f.writeTimeout = time.Minute })
 	nc := stuckClient(t, tf, "")
 	subscribe := frame(0x81, []byte(`{"action":"subscribe","params":{"symbols":"`+allSymbols(tf.Feed)+`"}}`), true)
-	for n := 0; tf.stats.writeErrors.Load() == 0; n++ { // each answer is 56 KB
-		if n == 200 {
-			t.Fatalf("still connected after %d answers nobody read", n)
-		}
+	// Each answer is 56 KB. How many the kernel buffers before the limit trips
+	// depends on the machine: Linux grows loopback buffers to megabytes, and
+	// under -race on a slow CI runner the feed reads the requests late. A fixed
+	// count of 200 failed there, so send until the feed drops the client, with
+	// a bound far above any buffer, then wait for the drop.
+	if err := nc.SetWriteDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < 2000 && tf.stats.writeErrors.Load() == 0; n++ {
 		if _, err := nc.Write(subscribe); err != nil {
-			break // dropped while sending
+			break // dropped while sending, or the feed stopped reading
 		}
 		time.Sleep(time.Millisecond)
 	}
-	waitFor(t, 2*time.Second, "the client was not dropped", func() bool { return tf.stats.writeErrors.Load() == 1 })
+	waitFor(t, 15*time.Second, "the reply limit did not drop the client", func() bool { return tf.stats.writeErrors.Load() == 1 })
 }
