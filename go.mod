@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/caarlos0/env/v11 v11.3.1
+	github.com/gorilla/websocket v1.5.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/prometheus/client_golang v1.18.0
 	go.uber.org/zap v1.27.1

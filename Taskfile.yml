@@ -120,6 +120,11 @@ tasks:
 
   # --- feed -------------------------------------------------------------------
 
+  feed:
+    desc: 'Mock Twelve Data feed on :9900: task feed -- --rate 50000 --firehose'
+    cmds:
+      - go run ./cmd/loadgen feed --listen :9900 {{.CLI_ARGS}}
+
   feed:record:
     desc: 'Record the live Twelve Data stream: task feed:record SYMBOLS=BTC/USD SECONDS=600'
     cmds:

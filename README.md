@@ -10,8 +10,8 @@ Design: [docs/SPEC.md](docs/SPEC.md). Day plan: [docs/PLAN.md](docs/PLAN.md).
 
 Skeleton. Process lifecycle, configuration, PostgreSQL with migrations, the
 HTTP server with a test event stream, the UI shell, Docker images and a
-one-command deploy work end to end. The feed adapter, the rule engine and the
-load tools are written on the day.
+one-command deploy work end to end, and so does the mock feed below. The feed
+adapter, the rule engine and the other load tools are written on the day.
 
 ## Run locally
 
@@ -23,6 +23,48 @@ task test      # unit tests with the race detector
 task test:integration
 task down
 ```
+
+## Mock feed
+
+`loadgen feed` is a WebSocket server that speaks the Twelve Data price stream
+(`subscribe`, `unsubscribe`, `reset`, `heartbeat` in; `subscribe-status`,
+`heartbeat`, `price` out, with the field shapes of a recording of the live
+feed). It is the feed for local development, which must never use the live
+key, and the flood source for load tests.
+
+```sh
+task feed                              # ws://127.0.0.1:9900, SIM/0001..SIM/1000, 5000 ticks/s
+task feed -- --rate 200000 --firehose  # flood: every connection gets every symbol
+task feed -- --profile "30s@1x,10s@50x,20s@1x,5s@200x" --dup 0.01 --late 0.005 \
+             --drop-conn 45s --stall 5s --seed 42 --summary feed-summary.json
+task feed -- --replay .recordings/td-fri-1800s.jsonl --speed 20
+curl -s http://127.0.0.1:9900/status   # live counters
+```
+
+Prices are a random walk per symbol that is a pure function of
+`(seed, symbol, tick index)`, and every price of a symbol is unique, so an
+alert maps to exactly one tick. The summary's `sent` says how many ticks each
+symbol sent, which is all a verifier needs to rebuild them
+(`internal/loadgen/series`). Duplicate and late frames, connection drops and
+silences are opt-in; they never advance the walk. A drop delivers what was
+queued for the connection, then cuts it without a close frame, so `sent` is
+exactly what a reading client received. During a stall commands still take
+effect; their answers arrive, in order, when it ends.
+
+One goroutine paces the ticks and queues each connection's batch; a writer
+per connection sends it with one system call, so the feed outruns the
+engine: it sustains about 8 million messages a second to one client over
+loopback on the development laptop (300 000 is the requirement). A client
+that reads too slowly does not hold up the others: it misses ticks while its
+queue (256 KiB) is full, counted as `skipped` (as `behind` when no other
+client subscribes to the symbol, whose share of the rate is not handed to
+other symbols), and is dropped when a write cannot finish within 10 s.
+
+Client messages are limited to 64 KiB; the live feed takes up to 1 MB, and a
+subscribe naming 10 000 symbols is about 100 KB, so such a run needs
+`--max-message 1048576` (the feed says so at start). `--record`'s `send_ns`
+is when a tick was queued for the writers. `loadgen feed -h` lists every
+flag.
 
 ## Deploy
 
@@ -40,8 +82,9 @@ task prod:logs | prod:ps | prod:restart | prod:psql | prod:stats
 
 ```
 cmd/alertd           the service
-cmd/loadgen          mock feed, rule seeder, verifier (on the day)
+cmd/loadgen          mock feed; rule seeder and verifier on the day
 internal/api/rest    HTTP API, event streams, embedded UI
+internal/loadgen     mock feed: price walk, profile, WebSocket framing, server
 internal/app         component wiring and start/stop order
 internal/adapters    PostgreSQL
 internal/platform    config, logging, lifecycle, diagnostics
