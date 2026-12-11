@@ -13,6 +13,35 @@ HTTP server with a test event stream, the UI shell, Docker images and a
 one-command deploy work end to end, and so does the mock feed below. The feed
 adapter, the rule engine and the other load tools are written on the day.
 
+## Prepared before the event
+
+The organizers confirmed that prepared code is allowed. Everything listed here
+was written before the task was released; the `pre-event` tag marks the last
+such commit, and history after it is not rewritten.
+
+- Service skeleton without task logic: process lifecycle, configuration,
+  logging and diagnostics (`internal/platform`, from my public
+  [error-inspector](https://github.com/ArmanKarapetyanG/error-inspector)), the
+  PostgreSQL pool and migration runner with an empty first migration, the HTTP
+  server with `/api/health` and the test event stream `/api/stream-test`, the
+  UI shell.
+- Build and delivery: Dockerfile, Compose files, Caddyfile, Taskfile, deploy
+  and rollback over SSH, the server bootstrap script, CI. Checked end to end
+  on the production server: deploy from a clean clone, rollback, restart with
+  open event streams, server reboot.
+- Test tooling: `loadgen feed` (mock Twelve Data feed), the feed recorder and
+  its analyzer (`scripts/record-feed.sh`, `scripts/feedstats.py`), the event
+  stream restart check (`scripts/ssecheck`).
+- Documents: the design ([docs/SPEC.md](docs/SPEC.md)), written from the public
+  announcement and a recording of the live feed; the day plan
+  ([docs/PLAN.md](docs/PLAN.md)); a review of both
+  ([docs/REVIEW.md](docs/REVIEW.md)); instructions and prompt templates for
+  the AI assistant ([CLAUDE.md](CLAUDE.md), [docs/PROMPTS.md](docs/PROMPTS.md)).
+
+Written on the day: the feed adapter, the rule engine, rules and their API,
+alert storage and delivery, the product UI, the rule seeder and the verifier.
+AI tools (Claude Code) were used for the preparation and are used on the day.
+
 ## Run locally
 
 Needs Docker and [Task](https://taskfile.dev).
@@ -78,6 +107,10 @@ task rollback TAG=<tag>                       # previous image, already on the s
 task prod:logs | prod:ps | prod:restart | prod:psql | prod:stats
 ```
 
+A fresh Ubuntu server is prepared in about two minutes with
+`ssh root@<ip> 'bash -s' < scripts/server-bootstrap.sh` (Docker, log rotation,
+firewall, time sync); the steps after it are in the script's header.
+
 ## Layout
 
 ```
@@ -91,5 +124,10 @@ internal/platform    config, logging, lifecycle, diagnostics
 migrations           embedded SQL, applied at start-up
 web                  static UI (no build step)
 deployments          Compose files and Caddyfile
-scripts              deploy and feed recording
+scripts              deploy, server bootstrap, feed recording and analysis
 ```
+
+## Decision log
+
+One line per decision on the day, written when it is made: time (Limassol),
+decision, reason.
