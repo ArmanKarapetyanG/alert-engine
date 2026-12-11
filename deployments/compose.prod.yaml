@@ -1,0 +1,81 @@
+# Production on the VPS, in /opt/alert-engine next to the Caddyfile and two
+# env files that never leave the server:
+#   .env       TAG=<image tag> and SITE_ADDRESS=<domain>; written by task deploy
+#   .env.prod  POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, later TD_API_KEY
+# Images arrive by docker load (task deploy); there is no registry.
+name: alert-engine
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+
+services:
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_ADDRESS: "${SITE_ADDRESS:?SITE_ADDRESS is not set in .env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    logging: *logging
+
+  alertd:
+    image: "alert-engine:${TAG:?TAG is not set in .env}"
+    env_file: .env.prod
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      ENV: prod
+      GOMEMLIMIT: 3GiB
+    mem_limit: 4g
+    ulimits:
+      nofile: 65536
+    ports:
+      - "127.0.0.1:9203:9203" # diagnostics: only from the server itself
+    stop_grace_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/alertd", "-healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    logging: *logging
+
+  postgres:
+    image: postgres:18.7-trixie
+    env_file: .env.prod
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "synchronous_commit=on"]
+    volumes:
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    logging: *logging
+
+  # task prod:flood: seed, flood, verify, one summary line (SPEC §14).
+  mockfeed:
+    profiles: [flood]
+    image: "alert-engine:${TAG:?TAG is not set in .env}"
+    env_file: .env.prod
+    environment:
+      RATE: "${RATE:-50000}"
+      DURATION: "${DURATION:-30s}"
+    entrypoint: ["/app/loadgen", "run", "--api", "http://alertd:8080", "--listen", ":9900"]
+    logging: *logging
+
+volumes:
+  pg-data:
+  caddy-data:
+  caddy-config:

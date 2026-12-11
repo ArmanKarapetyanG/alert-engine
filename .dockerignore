@@ -1,0 +1,11 @@
+.git
+.idea
+.task
+.recordings
+bin
+docs
+deployments
+scripts
+*.log
+.env
+.env.*

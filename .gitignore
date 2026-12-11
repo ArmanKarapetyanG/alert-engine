@@ -1,0 +1,11 @@
+/.idea/
+/.task/
+/bin/
+/.recordings/
+/.env
+/.env.*
+!/deployments/.env.prod.example
+/coverage.out
+*.test
+*.log
+.DS_Store

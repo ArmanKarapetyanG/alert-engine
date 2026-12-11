@@ -1,0 +1,13 @@
+# SITE_ADDRESS comes from /opt/alert-engine/.env: a domain with an A record to
+# this server, or <ip>.sslip.io. Caddy obtains the certificate itself.
+# No encode directive: a compressed event stream is buffered by the encoder.
+{$SITE_ADDRESS} {
+	reverse_proxy alertd:8080 {
+		# Pass every event at once; never buffer a stream.
+		flush_interval -1
+		# While alertd restarts, hold the request instead of answering 502:
+		# a 502 closes an EventSource for good (SPEC §9.1).
+		lb_try_duration 15s
+		lb_try_interval 250ms
+	}
+}

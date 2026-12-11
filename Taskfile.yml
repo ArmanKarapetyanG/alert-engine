@@ -1,0 +1,126 @@
+version: '3'
+
+vars:
+  LOCAL_COMPOSE: deployments/compose.yaml
+  # SSH alias of the production server, from ~/.ssh/config.
+  HOST: '{{.HOST | default "alert-engine"}}'
+  DIR: /opt/alert-engine
+  PROD: ssh {{.HOST}} 'cd {{.DIR}} && docker compose -f compose.prod.yaml'
+
+env:
+  DEPLOY_HOST: '{{.HOST}}'
+  DEPLOY_DIR: '{{.DIR}}'
+
+tasks:
+  default:
+    desc: List tasks
+    cmds: [task --list]
+    silent: true
+
+  # --- code -----------------------------------------------------------------
+
+  build:
+    desc: Build both binaries into bin/
+    cmds:
+      - go build -o bin/alertd ./cmd/alertd
+      - go build -o bin/loadgen ./cmd/loadgen
+
+  test:
+    desc: Unit tests with the race detector
+    cmds:
+      - go test -race -count=1 ./...
+
+  test:integration:
+    desc: Tests that need PostgreSQL (starts the local database)
+    cmds:
+      - docker compose -f {{.LOCAL_COMPOSE}} up -d --wait postgres
+      - go test -race -count=1 -run Integration ./...
+    env:
+      TEST_POSTGRES_URL: postgres://alerts:alerts@localhost:55435/alerts?sslmode=disable
+
+  vet:
+    desc: go vet
+    cmds: [go vet ./...]
+
+  # --- local stack ------------------------------------------------------------
+
+  up:
+    desc: Build and start PostgreSQL and alertd locally, wait until healthy
+    cmds:
+      - docker compose -f {{.LOCAL_COMPOSE}} up --build -d --wait
+      - cmd: |
+          printf '\n  UI and API   http://127.0.0.1:8080\n'
+          printf '  Readiness    http://127.0.0.1:9203/ready\n'
+          printf '  Metrics      http://127.0.0.1:9203/metrics\n\n'
+        silent: true
+
+  down:
+    desc: Stop the local stack, keep data
+    cmds: ['docker compose -f {{.LOCAL_COMPOSE}} down']
+
+  clean:
+    desc: Stop the local stack and delete its data
+    cmds: ['docker compose -f {{.LOCAL_COMPOSE}} down -v --remove-orphans']
+
+  logs:
+    desc: Follow local alertd logs
+    cmds: ['docker compose -f {{.LOCAL_COMPOSE}} logs -f alertd']
+
+  # --- production -------------------------------------------------------------
+
+  prod:init:
+    desc: 'One-time server setup: task prod:init SITE=<domain or ip.sslip.io>'
+    requires:
+      vars: [SITE]
+    cmds:
+      - scripts/prod-init.sh {{.SITE}}
+
+  deploy:
+    desc: Build an amd64 image, ship it over SSH, restart, wait for the new version
+    cmds: [scripts/deploy.sh]
+
+  rollback:
+    desc: 'Return to an image already on the server: task rollback TAG=<tag>'
+    requires:
+      vars: [TAG]
+    cmds:
+      - scripts/deploy.sh {{.TAG}}
+
+  prod:tags:
+    desc: Images on the server, newest first, and the tag in use
+    cmds:
+      - ssh {{.HOST}} "docker images alert-engine --format '{{"{{"}}.Tag{{"}}"}}  {{"{{"}}.CreatedSince{{"}}"}}'; grep '^TAG=' {{.DIR}}/.env"
+
+  prod:ps:
+    desc: Containers on the server
+    cmds: ['{{.PROD}} ps']
+
+  prod:logs:
+    desc: Follow production alertd logs
+    cmds: ['{{.PROD}} logs -f --tail 100 alertd']
+
+  prod:restart:
+    desc: Restart production alertd
+    cmds: ['{{.PROD}} restart alertd']
+
+  prod:stats:
+    desc: CPU and memory of the production containers
+    cmds: ['ssh {{.HOST}} docker stats --no-stream']
+
+  prod:psql:
+    desc: psql into the production database
+    interactive: true
+    cmds:
+      - ssh -t {{.HOST}} 'cd {{.DIR}} && docker compose -f compose.prod.yaml exec postgres sh -c "psql -U \$POSTGRES_USER -d \$POSTGRES_DB"'
+
+  prod:flood:
+    desc: 'Load run against production: task prod:flood RATE=50000 DURATION=30s'
+    cmds:
+      - ssh {{.HOST}} 'cd {{.DIR}} && RATE={{.RATE | default "50000"}} DURATION={{.DURATION | default "30s"}} docker compose -f compose.prod.yaml --profile flood run --rm mockfeed'
+
+  # --- feed -------------------------------------------------------------------
+
+  feed:record:
+    desc: 'Record the live Twelve Data stream: task feed:record SYMBOLS=BTC/USD SECONDS=600'
+    cmds:
+      - scripts/record-feed.sh "{{.SYMBOLS | default "BTC/USD,EUR/USD,XAU/USD,AAPL"}}" {{.SECONDS | default "600"}}

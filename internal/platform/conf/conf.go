@@ -1,0 +1,40 @@
+// Package conf loads a YAML file and applies environment overrides on top.
+package conf
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/caarlos0/env/v11"
+	"gopkg.in/yaml.v3"
+)
+
+const defaultPath = "config/local.yaml"
+
+// Load fills target from the YAML file named by <prefix>CONFIG_PATH, then from
+// environment variables declared with `env` and `envPrefix` struct tags, each
+// also prefixed with prefix. A target with a Validate method is validated last.
+func Load(target any, prefix string) error {
+	path := os.Getenv(prefix + "CONFIG_PATH")
+	if path == "" {
+		path = defaultPath
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err = yaml.NewDecoder(file).Decode(target); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err = env.ParseWithOptions(target, env.Options{Prefix: prefix}); err != nil {
+		return fmt.Errorf("apply environment: %w", err)
+	}
+	if validator, ok := target.(interface{ Validate() error }); ok {
+		return validator.Validate()
+	}
+
+	return nil
+}

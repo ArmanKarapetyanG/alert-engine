@@ -1,0 +1,47 @@
+# Local stack: PostgreSQL and alertd built from the working tree.
+#   task up      start and wait until healthy
+#   task down    stop, keep data        task clean    stop, delete data
+name: alert-engine
+
+services:
+  postgres:
+    image: "${POSTGRES_IMAGE:-postgres:18.7-trixie}"
+    environment:
+      POSTGRES_USER: alerts
+      POSTGRES_PASSWORD: alerts
+      POSTGRES_DB: alerts
+    ports:
+      - "127.0.0.1:55435:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  alertd:
+    build:
+      context: ..
+      dockerfile: build/Dockerfile
+      args:
+        VERSION: local
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      LOG_MODE: console
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9203:9203"
+    stop_grace_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/alertd", "-healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pg-data:

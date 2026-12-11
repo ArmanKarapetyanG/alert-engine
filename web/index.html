@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alert Engine</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Alert Engine</h1>
+    <p class="muted">Real-time alerts on a live market feed, in Go. The engine is built on 12 Dec 2026; until then this page checks the delivery path.</p>
+
+    <section class="tiles" aria-label="Service">
+      <div class="tile"><span class="label">version</span><span class="value" id="version">…</span></div>
+      <div class="tile"><span class="label">health</span><span class="value" id="health">…</span></div>
+    </section>
+
+    <h2>Event stream check</h2>
+    <p class="muted">A counter arrives once a second. Restart the service: the stream must come back by itself and continue from the last number, not from zero.</p>
+    <section class="tiles" aria-label="Event stream">
+      <div class="tile"><span class="label">stream</span><span class="value" id="stream">connecting</span></div>
+      <div class="tile"><span class="label">last event</span><span class="value" id="last">–</span></div>
+      <div class="tile"><span class="label">resumed from</span><span class="value" id="resumed">–</span></div>
+      <div class="tile"><span class="label">reconnects</span><span class="value" id="reconnects">0</span></div>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
