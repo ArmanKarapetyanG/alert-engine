@@ -6,14 +6,19 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/internal/loadgen/series"
 )
 
-// universe is the set of symbols a feed serves: names by index and indices
-// by name. Synthetic names are parsed (series.Index) rather than looked up,
-// so a million-symbol universe needs no map.
+// universe parses synthetic names (series.Index) rather than looking them up: a million symbols need no map.
 type universe struct {
-	names   []string                   // index → name; len ≤ MaxSymbols or the replay's symbol count
-	byName  map[string]int             // replay only: name → index; same bound
+	names   []string                   // len ≤ MaxSymbols or the replay's symbol count
+	byName  map[string]int             // replay only; same bound
 	prefix  string                     // synthetic only
 	entries map[string]json.RawMessage // replay only: subscribe-status entries seen in the recording
+}
+
+// symbolEntry mirrors the live feed: upper-case type names here, title case in price events.
+type symbolEntry struct {
+	Symbol   string `json:"symbol"`
+	Exchange string `json:"exchange"`
+	Type     string `json:"type"`
 }
 
 func syntheticUniverse(prefix string, n int) *universe {
@@ -46,17 +51,6 @@ func (u *universe) lookup(name string) (int, bool) {
 	return series.Index(u.prefix, name, len(u.names))
 }
 
-// symbolEntry is a success entry of subscribe-status. The live feed uses
-// upper-case type names here ("DIGITAL_CURRENCY") and title case in price
-// events ("Digital Currency"); the mock mirrors that with SYNTHETIC/Synthetic.
-type symbolEntry struct {
-	Symbol   string `json:"symbol"`
-	Exchange string `json:"exchange"`
-	Type     string `json:"type"`
-}
-
-// entry is the subscribe-status success entry of symbol i: the recorded one
-// on replay when the recording has it, otherwise a synthetic one.
 func (u *universe) entry(i int) json.RawMessage {
 	name := u.names[i]
 	if raw, ok := u.entries[name]; ok {

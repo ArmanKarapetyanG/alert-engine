@@ -25,89 +25,83 @@ const (
 )
 
 const (
-	// MaxMessage is the default bound of an assembled client message. Client
-	// messages are subscribe commands; 64 KiB names about 6 500 symbols. The
-	// live feed takes up to 1 MB, so a caller may pass a larger limit to
-	// NewReader.
-	MaxMessage = 64 << 10
-	// MaxControl is the payload limit of a control frame (RFC 6455 §5.5).
-	MaxControl = 125
-	// Reserve is the room Seal needs in front of a payload.
+	// MaxControlPayload is the control frame payload limit, in bytes (RFC 6455 §5.5).
+	MaxControlPayload = 125
+	// Reserve is the number of spare bytes Seal needs in front of a payload.
 	Reserve = 4
 
-	finBit  = 0x80
-	rsvBits = 0x70
-	maskBit = 0x80
+	closeCodeSize = 2
+	maxReasonSize = MaxControlPayload - closeCodeSize
 )
 
-// AppendHeader appends the header of a final, unmasked frame carrying n
-// payload bytes: 2 bytes below 126, 4 below 65536, 10 above.
-func AppendHeader(dst []byte, op byte, n int) []byte {
-	switch {
-	case n < 126:
-		return append(dst, finBit|op, byte(n))
-	case n < 1<<16:
-		return append(dst, finBit|op, 126, byte(n>>8), byte(n))
-	default:
-		return binary.BigEndian.AppendUint64(append(dst, finBit|op, 127), uint64(n))
-	}
-}
+// Layout of the first two bytes of a frame (RFC 6455 §5.2).
+const (
+	finBit     = 0x80
+	rsvBits    = 0x70
+	opcodeBits = 0x0F
+	maskBit    = 0x80
+	lengthBits = 0x7F
+
+	length16 = 126 // a 16-bit payload length follows
+	length64 = 127 // a 64-bit payload length follows
+)
 
 // AppendFrame appends a whole final, unmasked frame.
 func AppendFrame(dst []byte, op byte, payload []byte) []byte {
 	return append(AppendHeader(dst, op, len(payload)), payload...)
 }
 
-// Seal turns buf, Reserve spare bytes followed by a payload shorter than
-// 65536 bytes, into a frame in place and returns it. The price pump builds a
-// payload before it knows its length; Seal then writes the header into the
-// room in front of it instead of copying the payload behind a header.
+// Seal turns buf, Reserve spare bytes followed by a payload, into a final,
+// unmasked frame in place. It panics on a payload of 65536 bytes or more.
 func Seal(buf []byte, op byte) []byte {
 	n := len(buf) - Reserve
 	switch {
-	case n < 126:
+	case n < length16:
 		buf[2], buf[3] = finBit|op, byte(n)
 		return buf[2:]
 	case n < 1<<16:
-		buf[0], buf[1], buf[2], buf[3] = finBit|op, 126, byte(n>>8), byte(n)
+		buf[0], buf[1], buf[2], buf[3] = finBit|op, length16, byte(n>>8), byte(n)
 		return buf
 	default:
 		panic(fmt.Sprintf("ws: Seal with a %d-byte payload", n))
 	}
 }
 
-// AppendClose appends a close frame with a status code and a reason, cut to
-// fit the control frame limit.
+// AppendClose appends a close frame, its reason cut to fit the control frame limit.
 func AppendClose(dst []byte, code uint16, reason string) []byte {
-	if len(reason) > MaxControl-2 {
-		reason = reason[:MaxControl-2]
+	if len(reason) > maxReasonSize {
+		reason = reason[:maxReasonSize]
 	}
-	dst = AppendHeader(dst, OpClose, 2+len(reason))
+	dst = AppendHeader(dst, OpClose, closeCodeSize+len(reason))
 	dst = binary.BigEndian.AppendUint16(dst, code)
 
 	return append(dst, reason...)
 }
 
-// CloseCode reads the status code of a close frame payload; ok is false when
-// the payload carries none.
+// AppendHeader appends the header of a final, unmasked frame of n payload bytes.
+func AppendHeader(dst []byte, op byte, n int) []byte {
+	switch {
+	case n < length16:
+		return append(dst, finBit|op, byte(n))
+	case n < 1<<16:
+		return append(dst, finBit|op, length16, byte(n>>8), byte(n))
+	default:
+		return binary.BigEndian.AppendUint64(append(dst, finBit|op, length64), uint64(n))
+	}
+}
+
+// CloseCode reads the status code of a close frame payload, if it carries one.
 func CloseCode(payload []byte) (code uint16, ok bool) {
-	if len(payload) < 2 {
+	if len(payload) < closeCodeSize {
 		return 0, false
 	}
 
 	return binary.BigEndian.Uint16(payload), true
 }
 
-// ValidCloseCode reports whether a peer may put code in a close frame: the
-// codes RFC 6455 §7.4.1 and the IANA registry define, and 3000-4999 for
-// libraries and applications. 1004 is reserved, 1005, 1006 and 1015 only
-// describe a state and must never be sent, and the rest below 3000 is
-// reserved for the protocol, so echoing any of them would be an error.
+// ValidCloseCode reports whether a peer may put code in a close frame (RFC 6455 §7.4).
 func ValidCloseCode(code uint16) bool {
-	switch {
-	case code >= 1000 && code <= 1003, code >= 1007 && code <= 1014, code >= 3000 && code <= 4999:
-		return true
-	default:
-		return false
-	}
+	return code >= 1000 && code <= 1003 ||
+		code >= 1007 && code <= 1014 ||
+		code >= 3000 && code <= 4999
 }

@@ -10,85 +10,86 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/internal/loadgen/ws"
 )
 
-// dirtyStream is the second PCG seed of the dup/late generator. Symbol walks
-// use their index there, which never reaches 2^63, so the streams differ.
-const dirtyStream = 1 << 63
+const (
+	// dirtyStream differs from every symbol walk's PCG stream, which is its index.
+	dirtyStream = 1 << 63
+	// maxLateSteps is how far back a late frame reaches, in timestamp steps (SPEC §14.1).
+	maxLateSteps = 3
+	// historyLen is a power of two, so an index wraps with historyMask.
+	historyLen  = maxLateSteps + 1
+	historyMask = historyLen - 1
+	frameCap    = 256
+)
 
-// synthSymbol is one symbol of the synthetic universe.
 type synthSymbol struct {
 	walk *series.Series
 	head []byte // the price event up to the timestamp value, built once
 }
 
-// priceText is a copy of a price for late frames.
 type priceText struct {
-	n uint8
-	b [series.MaxText]byte
+	size uint8 // bytes of text in use
+	text [series.MaxTextLen]byte
 }
 
-// synthPump paces canonical ticks: rate × profile per second, round-robin
-// over the symbols that have a subscriber, in batches queued for the
-// connections' writers.
+// synthPump paces canonical ticks round-robin over the symbols that have a subscriber.
 type synthPump struct {
 	batcher
-	f         *Feed
-	syms      []synthSymbol  // len = symbols
-	hist      [][4]priceText // last four prices per symbol; nil without --late
-	dirty     *rand.Rand     // dup and late decisions only
-	step      int64          // --ts-step in seconds
-	limit     int64          // ticks per symbol: series.MaxTicks; tests lower it
-	credit    float64        // ticks owed
-	behind    float64        // ticks owed but never sent: the pump or the clients could not keep up
-	frame     []byte         // canonical frame being built
-	lateFrame []byte         // late frame being built
-	recs      []recTick      // this batch's canonical ticks for --record; len ≤ maxBatchTicks
+	feed        *Feed
+	symbols     []synthSymbol           // indexed like the universe
+	history     [][historyLen]priceText // nil without --late
+	dirty       *rand.Rand              // dup and late decisions only
+	stepSeconds int64
+	maxTicks    int64
+	credit      float64 // ticks owed
+	behind      float64 // ticks owed but never sent
+	frame       []byte
+	lateFrame   []byte
+	recorded    []tickRecord // len ≤ maxBatchTicks
 
 	sent, dups, lates, exhausted uint64 // published to Feed.stats per batch
 }
 
 func newSynthPump(f *Feed) *synthPump {
-	cfg, n := f.cfg, f.uni.size()
+	cfg, n := f.cfg, f.universe.size()
 	p := &synthPump{
-		batcher:   batcher{reg: f.reg},
-		f:         f,
-		syms:      make([]synthSymbol, n),
-		dirty:     rand.New(rand.NewPCG(uint64(cfg.Seed), dirtyStream)),
-		step:      int64(cfg.TSStep / time.Second),
-		limit:     series.MaxTicks,
-		frame:     make([]byte, ws.Reserve, 256),
-		lateFrame: make([]byte, ws.Reserve, 256),
+		batcher:     batcher{registry: f.registry},
+		feed:        f,
+		symbols:     make([]synthSymbol, n),
+		dirty:       rand.New(rand.NewPCG(uint64(cfg.Seed), dirtyStream)),
+		stepSeconds: int64(cfg.TSStep / time.Second),
+		maxTicks:    series.MaxTicks,
+		frame:       make([]byte, ws.Reserve, frameCap),
+		lateFrame:   make([]byte, ws.Reserve, frameCap),
 	}
-	for i := range p.syms {
-		p.syms[i] = synthSymbol{
+	for i := range p.symbols {
+		p.symbols[i] = synthSymbol{
 			walk: series.New(cfg.Seed, i, cfg.Volatility),
-			head: fmt.Appendf(nil, `{"event":"price","symbol":"%s","exchange":"SIM","type":"Synthetic","timestamp":`, f.uni.names[i]),
+			head: fmt.Appendf(nil, `{"event":"price","symbol":"%s","exchange":"SIM","type":"Synthetic","timestamp":`, f.universe.names[i]),
 		}
 	}
 	if cfg.Late > 0 {
-		p.hist = make([][4]priceText, n)
+		p.history = make([][historyLen]priceText, n)
 	}
 
 	return p
 }
 
-// run paces the ticks. It wakes every millisecond, and also as soon as a
-// writer takes a full queue, so a batch that yielded goes on at once and a
-// single fast client is limited by its socket, not by queueLimit per wake.
+// run wakes every wakeInterval, and as soon as a writer takes a full queue.
 func (p *synthPump) run(stop <-chan struct{}) {
-	t := time.NewTicker(wake)
-	defer t.Stop()
+	ticker := time.NewTicker(wakeInterval)
+	defer ticker.Stop()
 	last := time.Now()
 	for {
 		select {
 		case <-stop:
 			return
-		case <-t.C:
-		case <-p.f.room:
+		case <-ticker.C:
+		case <-p.feed.room:
 		}
 		now := time.Now()
 		dt := now.Sub(last)
 		last = now
-		if p.f.stalled(now) || p.reg.nactive.Load() == 0 {
+		if p.feed.stalled(now) || p.registry.activeCount.Load() == 0 {
 			p.credit = 0 // nothing is owed while nobody listens
 			continue
 		}
@@ -98,7 +99,7 @@ func (p *synthPump) run(stop <-chan struct{}) {
 			used, yielded := p.batch(n, now)
 			p.credit -= float64(used)
 			if yielded {
-				break // the rest waits for the writer that is taking its queue
+				break
 			}
 			if used == 0 {
 				p.credit = 0 // no subscribed symbol can tick: nothing is owed
@@ -116,124 +117,95 @@ func (p *synthPump) run(stop <-chan struct{}) {
 	}
 }
 
-// target is the rate × the profile's multiplier at now.
-func (p *synthPump) target(now time.Time) float64 {
-	return p.f.cfg.Rate * p.f.cfg.Profile.At(now.Sub(p.f.start))
-}
-
-// meanTarget is the target averaged over [from, to], so it compares with the
-// rate actually sent over the same interval.
-func (p *synthPump) meanTarget(from, to time.Time) float64 {
-	if !to.After(from) {
-		return p.target(to)
-	}
-	prof := p.f.cfg.Profile
-	area := prof.Integral(to.Sub(p.f.start)) - prof.Integral(from.Sub(p.f.start))
-
-	return p.f.cfg.Rate * area / to.Sub(from).Seconds()
-}
-
-// accrue adds the ticks owed for dt. Debt beyond catchUp worth of ticks
-// (plus one, so slow rates still tick) is dropped and counted as behind.
+// accrue counts debt beyond catchUpWindow (plus one tick, so slow rates still tick) as behind.
 func (p *synthPump) accrue(dt time.Duration, now time.Time) {
 	rate := p.target(now)
 	p.credit += rate * dt.Seconds()
-	if limit := rate*catchUp.Seconds() + 1; p.credit > limit {
+	if limit := rate*catchUpWindow.Seconds() + 1; p.credit > limit {
 		p.behind += p.credit - limit
 		p.credit = limit
-		p.f.stats.behind.Store(uint64(p.behind))
+		p.feed.stats.behind.Store(uint64(p.behind))
 	}
 }
 
-// batch uses up to n of the round robin's turns and returns how many it
-// used, and whether it yielded to a writer (see pick). A turn is a tick sent,
-// or a tick owed to a symbol whose subscribers' queues are all full, counted
-// as behind: its share does not go to the other symbols, so one slow client
-// changes no other symbol's rate. A walk that is over, or a symbol whose
-// subscribers are all closing, takes no turn. A batch looks at no more than
-// n + len(active) symbols, which bounds how long it holds the locks.
+// batch counts a tick no subscriber could take as behind: a slow client changes no other symbol's rate.
 func (p *synthPump) batch(n int, now time.Time) (int, bool) {
-	if p.f.stalled(now) {
+	if p.feed.stalled(now) {
 		return 0, false
 	}
-	ts := now.Unix() / p.step * p.step
-	p.reg.mu.Lock()
+	ts := now.Unix() / p.stepSeconds * p.stepSeconds
+	p.registry.mu.Lock()
 	p.yielded = false
 	sent, owed, idle := 0, 0, 0
-	for sent+owed < n && idle < len(p.reg.active) && !p.yielded {
-		i := p.reg.next()
-		s := &p.syms[i]
+	for sent+owed < n && idle < len(p.registry.active) && !p.yielded {
+		i := p.registry.next()
+		symbol := &p.symbols[i]
 		switch {
-		case s.walk.Sent() >= p.limit:
+		case symbol.walk.Sent() >= p.maxTicks:
 			idle++
-		case p.tick(i, s, ts):
+		case p.tick(i, symbol, ts):
 			sent++
 		case p.yielded:
-			p.reg.again() // the symbol keeps its turn
-		case p.full > 0:
+			p.registry.again()
+		case p.missed > 0:
 			owed++
 		default:
 			idle++
 		}
 	}
 	p.release()
-	p.reg.mu.Unlock()
-	if p.f.rec != nil && len(p.recs) > 0 {
-		p.f.rec.write(p.f.uni.names, p.recs, time.Now().UnixNano())
-		p.recs = p.recs[:0]
+	p.registry.mu.Unlock()
+	if p.feed.recorder != nil && len(p.recorded) > 0 {
+		p.feed.recorder.write(p.feed.universe.names, p.recorded, time.Now().UnixNano())
+		p.recorded = p.recorded[:0]
 	}
 	p.sent += uint64(sent)
 	if owed > 0 {
 		p.behind += float64(owed)
-		p.f.stats.behind.Store(uint64(p.behind))
+		p.feed.stats.behind.Store(uint64(p.behind))
 	}
 	p.publish()
 
 	return sent + owed, p.yielded
 }
 
-// tick advances symbol i by one canonical tick and queues its frames for
-// the subscribers that can take them: the tick, maybe an identical dup,
-// maybe a late frame that repeats an earlier price with an earlier
-// timestamp. It is false, and the walk stays where it is, when no subscriber
-// can. It allocates nothing once the buffers have grown.
-func (p *synthPump) tick(i int, s *synthSymbol, ts int64) bool {
+// tick reports false, and the walk stays where it is, when no subscriber can take the frame.
+func (p *synthPump) tick(i int, symbol *synthSymbol, ts int64) bool {
 	if !p.pick(i) {
 		return false
 	}
-	k, text, _ := s.walk.Next()
-	if k+1 == p.limit {
+	k, text, _ := symbol.walk.Next()
+	if k+1 == p.maxTicks {
 		p.exhausted++
 	}
-	frame := build(&p.frame, s.head, ts, text)
+	frame := build(&p.frame, symbol.head, ts, text)
 	p.send(frame)
-	if p.f.cfg.Dup > 0 && p.dirty.Float64() < p.f.cfg.Dup {
+	if p.feed.cfg.Dup > 0 && p.dirty.Float64() < p.feed.cfg.Dup {
 		p.send(frame)
 		p.dups++
 	}
-	if p.hist != nil {
-		h := &p.hist[i]
-		h[k&3].n = uint8(copy(h[k&3].b[:], text))
-		if p.dirty.Float64() < p.f.cfg.Late {
-			if j := 1 + p.dirty.Int64N(3); k >= j {
-				old := &h[(k-j)&3]
-				p.send(build(&p.lateFrame, s.head, ts-j*p.step, old.b[:old.n]))
+	if p.history != nil {
+		h := &p.history[i]
+		h[k&historyMask].size = uint8(copy(h[k&historyMask].text[:], text))
+		if p.dirty.Float64() < p.feed.cfg.Late {
+			if j := 1 + p.dirty.Int64N(maxLateSteps); k >= j {
+				old := &h[(k-j)&historyMask]
+				p.send(build(&p.lateFrame, symbol.head, ts-j*p.stepSeconds, old.text[:old.size]))
 				p.lates++
 			}
 		}
 	}
-	p.skipped += uint64(p.full)
-	if p.f.rec != nil {
-		r := recTick{sym: int32(i), ts: ts}
-		r.n = uint8(copy(r.text[:], text))
-		p.recs = append(p.recs, r)
+	p.skipped += uint64(p.missed)
+	if p.feed.recorder != nil {
+		record := tickRecord{symbol: int32(i), ts: ts}
+		record.size = uint8(copy(record.text[:], text))
+		p.recorded = append(p.recorded, record)
 	}
 
 	return true
 }
 
-// build writes a price event behind ws.Reserve spare bytes and seals it into
-// a frame in place.
+// build seals the price event into a frame in place, behind ws.Reserve spare bytes.
 func build(buf *[]byte, head []byte, ts int64, price []byte) []byte {
 	b := (*buf)[:ws.Reserve]
 	b = append(b, head...)
@@ -247,19 +219,33 @@ func build(buf *[]byte, head []byte, ts int64, price []byte) []byte {
 }
 
 func (p *synthPump) publish() {
-	st := &p.f.stats
-	st.sent.Store(p.sent)
-	st.dup.Store(p.dups)
-	st.late.Store(p.lates)
-	st.exhausted.Store(p.exhausted)
-	st.skipped.Store(p.skipped)
+	stats := &p.feed.stats
+	stats.sent.Store(p.sent)
+	stats.dup.Store(p.dups)
+	stats.late.Store(p.lates)
+	stats.exhausted.Store(p.exhausted)
+	stats.skipped.Store(p.skipped)
 }
 
-// sentBySymbol is the summary's sent array; call it after run returned.
+func (p *synthPump) target(now time.Time) float64 {
+	return p.feed.cfg.Rate * p.feed.cfg.Profile.At(now.Sub(p.feed.start))
+}
+
+func (p *synthPump) meanTarget(from, to time.Time) float64 {
+	if !to.After(from) {
+		return p.target(to)
+	}
+	profile := p.feed.cfg.Profile
+	area := profile.Integral(to.Sub(p.feed.start)) - profile.Integral(from.Sub(p.feed.start))
+
+	return p.feed.cfg.Rate * area / to.Sub(from).Seconds()
+}
+
+// sentBySymbol must be called after run returned.
 func (p *synthPump) sentBySymbol() []int64 {
-	out := make([]int64, len(p.syms))
-	for i := range p.syms {
-		out[i] = p.syms[i].walk.Sent()
+	out := make([]int64, len(p.symbols))
+	for i := range p.symbols {
+		out[i] = p.symbols[i].walk.Sent()
 	}
 
 	return out

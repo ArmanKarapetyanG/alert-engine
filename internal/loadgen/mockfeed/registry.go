@@ -5,34 +5,28 @@ import (
 	"sync/atomic"
 )
 
-// registry is who is subscribed to what. Connections live in numbered slots
-// and a symbol's subscribers are a bit mask over the slots, so fan-out is a
-// scan of set bits and a firehose connection costs one bit per symbol.
-//
-// Lock order: registry.mu, then conn.mu, and neither is ever held across
-// socket I/O, so a client that stops reading cannot freeze the registry. The
-// pump holds mu while it builds a batch, so a subscription change lands
-// between two batches; a subscribe reply is queued under mu, so it reaches
-// the client before the first tick of the symbols it confirms.
-type registry struct {
-	mu       sync.Mutex
-	words    int      // mask words per symbol: ceil(maxConns / 64)
-	masks    []uint64 // symbols × words; bit s of symbol i: slot s is subscribed
-	active   []int32  // symbols with a subscriber, in round-robin order; len ≤ symbols
-	pos      []int32  // index of each symbol in active, -1 if absent; len = symbols
-	cursor   int      // next position in active
-	slots    []*conn  // len = maxConns; nil is free
-	counts   []int    // per slot: number of subscribed symbols
-	reserved int      // admitted connections still in the handshake
-	live     int
-	closing  bool
+const wordBits = 64
 
-	nactive atomic.Int64   // len(active), read by the pump without the lock
-	conns   sync.WaitGroup // registered connections: their read loops and writers
+// registry's lock order is registry.mu, then conn.mu; neither is ever held across socket I/O.
+type registry struct {
+	mu       sync.Mutex // guards the fields below, down to closed
+	words    int        // mask words per symbol; never changes
+	masks    []uint64   // symbols × words; bit s of symbol i: slot s is subscribed
+	active   []int32    // symbols with a subscriber, in round-robin order; len ≤ symbols
+	pos      []int32    // index of each symbol in active, -1 if absent
+	cursor   int        // next position in active
+	slots    []*conn    // len = maxConns; nil is free
+	counts   []int      // per slot: number of subscribed symbols
+	reserved int        // admitted connections still in the handshake
+	live     int
+	closed   bool
+
+	activeCount atomic.Int64   // len(active), read by the pump without the lock
+	conns       sync.WaitGroup // registered connections: their read loops and writers
 }
 
 func newRegistry(symbols, maxConns int) *registry {
-	words := (maxConns + 63) / 64
+	words := (maxConns + wordBits - 1) / wordBits
 	r := &registry{
 		words:  words,
 		masks:  make([]uint64, symbols*words),
@@ -47,12 +41,10 @@ func newRegistry(symbols, maxConns int) *registry {
 	return r
 }
 
-// reserve admits a connection before its handshake; false means the server
-// is full or stopping and the request gets 503.
 func (r *registry) reserve() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closing || r.live+r.reserved >= len(r.slots) {
+	if r.closed || r.live+r.reserved >= len(r.slots) {
 		return false
 	}
 	r.reserved++
@@ -60,40 +52,33 @@ func (r *registry) reserve() bool {
 	return true
 }
 
-// release returns a reservation whose handshake failed.
 func (r *registry) release() {
 	r.mu.Lock()
 	r.reserved--
 	r.mu.Unlock()
 }
 
-// register gives a reserved connection a slot, subscribed to every symbol
-// when all is set. It is false once the feed is stopping.
 func (r *registry) register(c *conn, all bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reserved--
-	if r.closing {
+	if r.closed {
 		return false
 	}
-	for s, held := range r.slots {
-		if held == nil {
-			r.slots[s], c.slot = c, s
-			r.live++
-			r.conns.Add(1)
-			if all {
-				for i := range r.pos {
-					r.subscribe(s, i)
-				}
-			}
-			return true
+	c.slot = r.freeSlot()
+	r.slots[c.slot] = c
+	r.live++
+	r.conns.Add(1)
+	if all {
+		for i := range r.pos {
+			r.subscribe(c.slot, i)
 		}
 	}
-	panic("mockfeed: no free slot for a reserved connection")
+
+	return true
 }
 
-// unregister drops a connection's subscriptions and frees its slot. Only its
-// read loop calls it, once, on the way out.
+// unregister is called only by the connection's read loop, once, on the way out.
 func (r *registry) unregister(c *conn) {
 	r.mu.Lock()
 	r.reset(c.slot)
@@ -103,16 +88,14 @@ func (r *registry) unregister(c *conn) {
 	r.conns.Done()
 }
 
-// close refuses new connections and returns the live ones.
 func (r *registry) close() []*conn {
 	r.mu.Lock()
-	r.closing = true
+	r.closed = true
 	r.mu.Unlock()
 
 	return r.snapshot()
 }
 
-// snapshot returns the live connections; len ≤ maxConns.
 func (r *registry) snapshot() []*conn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -126,7 +109,6 @@ func (r *registry) snapshot() []*conn {
 	return out
 }
 
-// usage returns the live connections and the symbols with a subscriber.
 func (r *registry) usage() (conns, symbols int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -134,12 +116,66 @@ func (r *registry) usage() (conns, symbols int) {
 	return r.live, len(r.active)
 }
 
-// The methods below need r.mu held.
-
-func (r *registry) mask(i int) []uint64 {
-	return r.masks[i*r.words : (i+1)*r.words]
+// freeSlot is called with mu held; a reservation guarantees a free slot.
+func (r *registry) freeSlot() int {
+	for slot, c := range r.slots {
+		if c == nil {
+			return slot
+		}
+	}
+	panic("mockfeed: no free slot for a reserved connection")
 }
 
+// reset is called with mu held; it scans all symbols, a millisecond at a million.
+func (r *registry) reset(slot int) {
+	for i := 0; i < len(r.pos) && r.counts[slot] > 0; i++ {
+		r.unsubscribe(slot, i)
+	}
+}
+
+// The caller holds mu.
+func (r *registry) subscribe(slot, i int) {
+	word, bit := &r.masks[i*r.words+slot/wordBits], uint64(1)<<(slot%wordBits)
+	if *word&bit != 0 {
+		return
+	}
+	if !r.subscribed(i) {
+		r.activate(i)
+	}
+	*word |= bit
+	r.counts[slot]++
+}
+
+// The caller holds mu.
+func (r *registry) unsubscribe(slot, i int) {
+	word, bit := &r.masks[i*r.words+slot/wordBits], uint64(1)<<(slot%wordBits)
+	if *word&bit == 0 {
+		return
+	}
+	*word &^= bit
+	r.counts[slot]--
+	if !r.subscribed(i) {
+		r.deactivate(i)
+	}
+}
+
+// The caller holds mu.
+func (r *registry) activate(i int) {
+	r.pos[i] = int32(len(r.active))
+	r.active = append(r.active, int32(i))
+	r.activeCount.Store(int64(len(r.active)))
+}
+
+// The caller holds mu.
+func (r *registry) deactivate(i int) {
+	at, last := r.pos[i], len(r.active)-1
+	moved := r.active[last]
+	r.active[at], r.pos[moved] = moved, at
+	r.active, r.pos[i] = r.active[:last], -1
+	r.activeCount.Store(int64(len(r.active)))
+}
+
+// The caller holds mu.
 func (r *registry) subscribed(i int) bool {
 	for _, w := range r.mask(i) {
 		if w != 0 {
@@ -150,47 +186,12 @@ func (r *registry) subscribed(i int) bool {
 	return false
 }
 
-func (r *registry) subscribe(slot, i int) {
-	word, bit := &r.masks[i*r.words+slot/64], uint64(1)<<(slot%64)
-	if *word&bit != 0 {
-		return
-	}
-	if !r.subscribed(i) {
-		r.pos[i] = int32(len(r.active))
-		r.active = append(r.active, int32(i))
-		r.nactive.Store(int64(len(r.active)))
-	}
-	*word |= bit
-	r.counts[slot]++
+// The caller holds mu.
+func (r *registry) mask(i int) []uint64 {
+	return r.masks[i*r.words : (i+1)*r.words]
 }
 
-func (r *registry) unsubscribe(slot, i int) {
-	word, bit := &r.masks[i*r.words+slot/64], uint64(1)<<(slot%64)
-	if *word&bit == 0 {
-		return
-	}
-	*word &^= bit
-	r.counts[slot]--
-	if r.subscribed(i) {
-		return
-	}
-	// Swap-remove from the round-robin list.
-	p, last := r.pos[i], len(r.active)-1
-	moved := r.active[last]
-	r.active[p], r.pos[moved] = moved, p
-	r.active, r.pos[i] = r.active[:last], -1
-	r.nactive.Store(int64(len(r.active)))
-}
-
-// reset unsubscribes a slot from everything. It scans all symbols, which is
-// a millisecond at a million symbols and happens only on reset and close.
-func (r *registry) reset(slot int) {
-	for i := 0; i < len(r.pos) && r.counts[slot] > 0; i++ {
-		r.unsubscribe(slot, i)
-	}
-}
-
-// next is the round-robin choice of the next symbol to tick, -1 if none.
+// next returns -1 when no symbol has a subscriber. The caller holds mu.
 func (r *registry) next() int {
 	if len(r.active) == 0 {
 		return -1
@@ -204,7 +205,7 @@ func (r *registry) next() int {
 	return int(i)
 }
 
-// again makes the next call to next return the symbol the last one did.
+// again makes the next call to next repeat the last symbol. The caller holds mu.
 func (r *registry) again() {
 	if r.cursor > 0 {
 		r.cursor--

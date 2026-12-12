@@ -1,9 +1,6 @@
-// Package mockfeed is `loadgen feed`: a WebSocket server that speaks the
-// Twelve Data price-stream protocol and floods its subscribers with
+// Package mockfeed implements `loadgen feed`: a WebSocket server that speaks
+// the Twelve Data price-stream protocol and floods its subscribers with
 // deterministic synthetic prices or with a replayed recording (SPEC §14.1).
-// It is the feed for local development of the adapter and the flood source
-// for load tests, so it must never be the bottleneck: one pump goroutine
-// batches every connection's frames into one socket write per wake-up.
 package mockfeed
 
 import (
@@ -18,22 +15,20 @@ import (
 )
 
 const (
-	// MaxSymbols bounds the synthetic universe; each symbol costs about 250
-	// bytes (walk, frame prefix, subscription bits), so the cap is ~250 MB.
+	// MaxSymbols bounds the synthetic universe: each symbol costs about 250 bytes.
 	MaxSymbols = 1_000_000
-	// MaxConnsLimit bounds --max-conns: subscription bits are stored per
-	// symbol, one word per 64 connections.
+	// MaxConnsLimit bounds --max-conns.
 	MaxConnsLimit = 1024
 	// MaxRate bounds --rate; the profile can still multiply it.
 	MaxRate = 10_000_000
-	// maxPrefix bounds --prefix so a frame always fits a 4-byte header.
-	maxPrefix = 32
-	// MaxMessageLimit bounds --max-message: the live feed takes incoming
-	// messages up to 1 MB (SPEC §5.1). Each read loop may hold one message.
+	// maxPrefixLen bounds --prefix so a frame always fits a 4-byte header.
+	maxPrefixLen = 32
+	// MaxMessageLimit bounds --max-message: the live feed takes messages up to 1 MB (SPEC §5.1).
 	MaxMessageLimit = 1 << 20
+	minMessageLimit = 1 << 10
 )
 
-// Config is one feed run. Defaults gives the values of the command's flags.
+// Config describes one feed run.
 type Config struct {
 	Listen      string
 	Symbols     int
@@ -47,7 +42,7 @@ type Config struct {
 	Dup, Late   float64       // probabilities per canonical tick
 	DropConn    time.Duration // 0: off
 	MaxConns    int
-	MaxMessage  int // bytes of a client message; longer ones get close 1009
+	MaxMessage  int // bytes
 	SummaryPath string
 	Stall       time.Duration // 0: off
 	StallEvery  time.Duration
@@ -57,10 +52,10 @@ type Config struct {
 	ReplayPath  string
 	Speed       float64
 	StatusEvery time.Duration // 0: no periodic status line
-	Log         io.Writer     // status and summary lines; nil discards them
+	Log         io.Writer     // nil: discarded
 }
 
-// Defaults are the documented defaults of `loadgen feed`.
+// Defaults returns the documented defaults of `loadgen feed`.
 func Defaults() Config {
 	return Config{
 		Listen:      ":9900",
@@ -71,7 +66,7 @@ func Defaults() Config {
 		Volatility:  0.0005,
 		TSStep:      time.Second,
 		MaxConns:    64,
-		MaxMessage:  ws.MaxMessage,
+		MaxMessage:  ws.DefaultMaxMessage,
 		StallEvery:  time.Minute,
 		Speed:       1,
 		StatusEvery: 5 * time.Second,
@@ -89,7 +84,7 @@ func (c Config) Validate() error {
 	replay := c.ReplayPath != ""
 	if !replay {
 		check(c.Symbols >= 1 && c.Symbols <= MaxSymbols, "--symbols %d: want 1 to %d", c.Symbols, MaxSymbols)
-		check(validPrefix(c.Prefix), "--prefix %q: at most %d printable ASCII characters, no quotes, backslashes, commas or spaces", c.Prefix, maxPrefix)
+		check(validPrefix(c.Prefix), "--prefix %q: at most %d printable ASCII characters, no quotes, backslashes, commas or spaces", c.Prefix, maxPrefixLen)
 	}
 	check(c.Rate > 0 && c.Rate <= MaxRate, "--rate %v: want above 0, at most %d", c.Rate, MaxRate)
 	check(c.Duration >= 0, "--duration %v is negative", c.Duration)
@@ -99,7 +94,7 @@ func (c Config) Validate() error {
 	check(c.Late >= 0 && c.Late <= 1, "--late %v: want a probability, 0 to 1", c.Late)
 	check(c.DropConn >= 0, "--drop-conn %v is negative", c.DropConn)
 	check(c.MaxConns >= 1 && c.MaxConns <= MaxConnsLimit, "--max-conns %d: want 1 to %d", c.MaxConns, MaxConnsLimit)
-	check(c.MaxMessage >= 1<<10 && c.MaxMessage <= MaxMessageLimit, "--max-message %d: want 1024 to %d bytes", c.MaxMessage, MaxMessageLimit)
+	check(c.MaxMessage >= minMessageLimit && c.MaxMessage <= MaxMessageLimit, "--max-message %d: want %d to %d bytes", c.MaxMessage, minMessageLimit, MaxMessageLimit)
 	check(c.Stall >= 0, "--stall %v is negative", c.Stall)
 	check(c.Stall == 0 || c.StallEvery > c.Stall, "--stall-every %v must be longer than --stall %v", c.StallEvery, c.Stall)
 	check(c.Speed > 0 && !math.IsInf(c.Speed, 0), "--speed %v: want a positive number", c.Speed)
@@ -112,10 +107,9 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// validPrefix keeps symbol names safe to paste into JSON and into the
-// comma-separated subscribe form without escaping.
+// validPrefix keeps symbol names safe in JSON and in the comma-separated subscribe form.
 func validPrefix(p string) bool {
-	if len(p) > maxPrefix {
+	if len(p) > maxPrefixLen {
 		return false
 	}
 	for _, c := range []byte(p) {
