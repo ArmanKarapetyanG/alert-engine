@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"reflect"
@@ -131,6 +132,49 @@ func TestLoopRuleDeleted(t *testing.T) {
 	want := stream.Forgotten{Series: []stream.Series{{Symbol: "EVAL:A", Interval: "1min"}}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("RuleDeleted: error %v, the store was told to forget %+v, want %+v", err, got, want)
+	}
+}
+
+// A feed tick is detected after it arrived: detected_at is never before triggered_at.
+func TestLoopDetectsAfterArrival(t *testing.T) {
+	c, err := condition.Parse([]byte(`{"left": {"price": {}}, "op": "gt", "right": {"value": 0}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	symbols := make([]string, 100)
+	for i := range symbols {
+		symbols[i] = fmt.Sprintf("LIVE/%03d", i)
+	}
+	feed := make(chan market.Tick)
+	store := &memStore{}
+	loop := New(service.New(), store, ruleList{{ID: 1, UserID: "u", Symbols: symbols, Condition: c}}, nil, feed, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := loop.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = loop.Run(ctx) }()
+
+	for _, symbol := range symbols {
+		arrived := time.Now().UTC()
+		feed <- market.Tick{Symbol: symbol, Price: 1, Time: arrived.Truncate(time.Minute), Arrived: arrived}
+	}
+	for range 2000 {
+		if store.alertCount() == len(symbols) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.alerts) != len(symbols) {
+		t.Fatalf("%d alerts stored, want %d", len(store.alerts), len(symbols))
+	}
+	for _, a := range store.alerts {
+		if a.DetectedAt.Before(a.TriggeredAt) {
+			t.Fatalf("%s: detected_at %s is before triggered_at %s", a.Symbol, a.DetectedAt.Format(time.RFC3339Nano), a.TriggeredAt.Format(time.RFC3339Nano))
+		}
 	}
 }
 

@@ -188,7 +188,8 @@ func (l *Loop) handle(ctx context.Context, apply func(time.Time) (stream.Commit,
 		}
 	}
 
-	commit, save, err := apply(time.Now().UTC().Truncate(time.Millisecond))
+	// The clock's full precision, like a feed tick's arrival time: detected_at is never before triggered_at.
+	commit, save, err := apply(time.Now().UTC())
 	if err != nil {
 		return err
 	}
