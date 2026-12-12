@@ -21,7 +21,7 @@ export const TEMPLATES = [
     condition: { all: [{ left: macd('macd'), op: 'crosses_above', right: macd('macd_signal') }] },
   },
   {
-    label: 'Price above SMA 20 (daily)',
+    label: 'Price crosses SMA 20 (daily)',
     name: 'AAPL above its 20-day average',
     symbols: ['AAPL'],
     condition: { all: [{ left: { price: {} }, op: 'crosses_above', right: { indicator: { name: 'sma', interval: '1day', time_period: 20 } } }] },

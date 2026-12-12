@@ -176,7 +176,7 @@ button:disabled[title] { cursor: help; }
 .cmp { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 6px; border-radius: 6px; border: 1px solid transparent; }
 .cmp:hover { border-color: var(--line); }
 .cmp .op { font-weight: 600; color: var(--accent); }
-.operand { display: flex; align-items: flex-end; gap: 4px; flex-wrap: wrap; padding: 2px; border-radius: 6px; border: 1px solid transparent; }
+.operand { display: flex; align-items: flex-end; gap: 4px; flex-wrap: wrap; min-width: 0; padding: 2px; border-radius: 6px; border: 1px solid transparent; }
 .operand .caption { font-size: 10px; }
 .w-num { width: 110px; }
 .w-name { width: 90px; }
