@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -86,6 +87,7 @@ type call struct {
 	done  chan struct{}
 	value any
 	err   error
+	held  atomic.Bool // a background request that waits for a credit, not yet sent
 }
 
 // parseFunc turns a successful body into the cached value and the time it stops being valid.
@@ -140,6 +142,13 @@ func (c *Client) get(ctx context.Context, kind, path string, query url.Values, p
 			return e.value, e.err
 		}
 		shared, ok := c.inflight[key]
+		// A backtest right after a rule is created asks for what the daily worker is
+		// already fetching. It shares a request that is on the wire, but does not
+		// queue behind one that still waits for the reserve to be free: it sends
+		// its own, for one credit more, and later callers share that one.
+		if ok && shared.held.Load() && !c.background {
+			ok = false
+		}
 		if !ok {
 			own = &call{done: make(chan struct{})}
 			c.inflight[key] = own
@@ -164,7 +173,10 @@ func (c *Client) get(ctx context.Context, kind, path string, query url.Values, p
 	var expires time.Time
 	var body []byte
 	for {
-		if own.err = c.budget.take(ctx, c.background); own.err != nil {
+		own.held.Store(c.background)
+		own.err = c.budget.take(ctx, c.background)
+		own.held.Store(false)
+		if own.err != nil {
 			break
 		}
 		body, own.err = c.send(ctx, path, query)
@@ -191,7 +203,9 @@ func (c *Client) get(ctx context.Context, kind, path string, query url.Values, p
 	}
 
 	c.mu.Lock()
-	delete(c.inflight, key)
+	if c.inflight[key] == own {
+		delete(c.inflight, key)
+	}
 	if c.now().Before(expires) {
 		c.cache.put(&entry{key: key, value: own.value, err: own.err, expires: expires})
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -191,5 +192,83 @@ func TestSeries(t *testing.T) {
 	}
 	if want := time.Date(2026, 12, 12, 15, 1, 0, 0, time.UTC); now.Before(want) {
 		t.Errorf("after the 429 the clock is %v: the retry was sent before the next minute %v", now, want)
+	}
+}
+
+// The public evals create a rule and backtest it at once: the backtest asks for
+// what the daily worker has just started to fetch.
+func TestBacktestMeetsBackgroundRequest(t *testing.T) {
+	tests := []struct {
+		name      string
+		spent     int  // background requests before: 4 of 5 credits leave the background view none
+		onTheWire bool // the API has the background request and has not answered yet
+	}{
+		{name: "a background request held back for the reserve: the backtest sends its own", spent: 4},
+		{name: "a background request already on the wire: the backtest shares it", onTheWire: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			arrived, release := make(chan struct{}, 2), make(chan struct{})
+			var once sync.Once
+			answer := func() { once.Do(func() { close(release) }) }
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("symbol") == "AAPL" {
+					arrived <- struct{}{}
+					if tt.onTheWire {
+						<-release
+					}
+				}
+				_, _ = io.WriteString(w, `{"statistics": {"pe": 30}}`)
+			}))
+			defer server.Close()
+			defer answer()
+			c := New(Config{BaseURL: server.URL, APIKey: "k", CreditsPerMinute: 5}, slog.New(slog.DiscardHandler))
+			held := make(chan struct{}, 1)
+			c.budget.sleep = func(ctx context.Context, _ time.Duration) error {
+				held <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			background := c.Background()
+			for i := range tt.spent {
+				if _, _, err := background.Field(context.Background(), fmt.Sprintf("S%d", i), "statistics.pe"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			worker, stopWorker := context.WithCancel(context.Background())
+			defer stopWorker()
+			go func() { _, _, _ = background.Field(worker, "AAPL", "statistics.pe") }()
+			if tt.onTheWire {
+				<-arrived
+			} else {
+				<-held
+			}
+
+			backtest := make(chan error, 1)
+			go func() {
+				pe, ok, err := c.Field(context.Background(), "AAPL", "statistics.pe")
+				if err == nil && (!ok || pe != 30) {
+					err = fmt.Errorf("statistics.pe = %v, %t", pe, ok)
+				}
+				backtest <- err
+			}()
+
+			if tt.onTheWire {
+				select {
+				case <-arrived:
+					t.Fatal("the backtest sent a second request for what is already on the wire")
+				case <-time.After(100 * time.Millisecond):
+				}
+				answer()
+			}
+			select {
+			case err := <-backtest:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("the backtest waits behind the background request")
+			}
+		})
 	}
 }

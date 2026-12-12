@@ -152,7 +152,9 @@ not a rule watches it, and the order check needs it.
   (`Client.Background()`, used by the daily worker and the warm-ups) leaves a fifth of the budget to
   interactive requests (backtests). Responses are cached by request (daily data until the exchange's next
   midnight, fundamentals 12 h, news 5 min, "no such symbol" 1 h) in a bounded, compact cache, and
-  identical concurrent requests share one call.
+  identical concurrent requests share one call. The exception keeps the reserve meaningful: an
+  interactive request does not join a background one that is still waiting for a credit (a backtest
+  right after its rule was created would otherwise wait for the background share); it sends its own.
 - WebSocket: one connection. It subscribes to the non-`EVAL:` symbols that have stream rules, reacts to
   the "live symbols changed" event, sends heartbeats, reconnects with backoff and resubscribes.
 
