@@ -11,10 +11,10 @@ indicators, fundamentals, news) and records each firing exactly once as an alert
 
 | Level | State | How it was checked |
 | --- | --- | --- |
-| 1 Daily rules and backtest | done | public evals against production: `daily` 13/13, `validation` 8/8, `crud` 5/5 |
+| 1 Daily rules and backtest | done | public evals against production: `daily` 13/13, `validation` 8/8, `crud` 5/5; backtests of rules on an indicator only the API computes (`adx`) match the alerts worked out from the API's own values |
 | 2 Stream | done | public evals `stream` against production: 8 of 9. S04 is a rule on `ETH/USD`, which the WebSocket plan of the key installed at the time rejects (`GET /api/feed` lists the rejected symbols) |
 | 3 Restart | done | the public restart check against production: 3/3; locally `kill -9` under 5 000 ticks a second: no alert lost or repeated |
-| 4 Indicators on the stream | done | an independent reference fed through `/eval/ticks`, locally and against production (18 rules, 6 indicators, 3 intervals, crossings, `all`/`any`): every alert matches, also with `kill -9` in the middle; values against real API responses in unit tests |
+| 4 Indicators on the stream | done | an independent reference fed through `/eval/ticks`, locally and against production (18 rules, 6 indicators, 3 intervals, crossings, `all`/`any`): every alert matches, also with `kill -9` in the middle (locally) and a deploy in the middle (production); values against real API responses in unit tests |
 | 5 Stream at scale | done | 10 000 rules of 300 users on 2 000 symbols at 5 000 ticks a second: 6 000 of 6 000 alerts, tick to stored alert p99 10 ms, 49 MB |
 | 6 Fundamentals | done | public evals `fundamentals` against production: 1 of 3. F01 and F03 read `/earnings` of MSFT and SPY, which the plan of the key installed at the time answers with `403`; `field` paths were checked against real `/statistics` and `/earnings` responses for AAPL |
 | 7 Credits under load | done | 2 429 daily rules of 300 users on 1 205 symbols against a fake API: 488 calls a minute of 610, no `429`; with the API's limit lowered below the engine's, nothing is sent after a `429` until the next minute; no alert repeated after a restart |
