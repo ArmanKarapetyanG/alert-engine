@@ -10,6 +10,11 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
+const (
+	formatJSON    = "json"
+	formatConsole = "console"
+)
+
 // Field aliases zap's field so call sites depend on this package only.
 type Field = zap.Field
 
@@ -33,22 +38,18 @@ type Logger struct {
 	zap *zap.Logger
 }
 
-// New builds a logger. Format is "json" or "console"; level is a zap level name.
+// New builds a logger; format is "json", the default, or "console", and level is a zap level name.
 func New(format, level string) (*Logger, error) {
-	parsed, err := zapcore.ParseLevel(level)
+	minLevel, err := zapcore.ParseLevel(level)
 	if err != nil {
 		return nil, fmt.Errorf("parse log level: %w", err)
 	}
-	var cfg zap.Config
-	switch format {
-	case "", "json":
-		cfg = zap.NewProductionConfig()
-	case "console":
-		cfg = zap.NewDevelopmentConfig()
-	default:
-		return nil, fmt.Errorf("unsupported log format %q", format)
+	cfg, err := baseConfig(format)
+	if err != nil {
+		return nil, err
 	}
-	cfg.Level = zap.NewAtomicLevelAt(parsed)
+	cfg.Level = zap.NewAtomicLevelAt(minLevel)
+	// Without sampling no record is dropped, however often it repeats.
 	cfg.Sampling = nil
 	cfg.EncoderConfig.TimeKey = "time"
 	cfg.EncoderConfig.EncodeTime = zapcore.RFC3339NanoTimeEncoder
@@ -58,6 +59,17 @@ func New(format, level string) (*Logger, error) {
 	}
 
 	return &Logger{zap: built}, nil
+}
+
+func baseConfig(format string) (zap.Config, error) {
+	switch format {
+	case "", formatJSON:
+		return zap.NewProductionConfig(), nil
+	case formatConsole:
+		return zap.NewDevelopmentConfig(), nil
+	default:
+		return zap.Config{}, fmt.Errorf("unsupported log format %q", format)
+	}
 }
 
 // Noop returns a logger that discards everything.
@@ -75,9 +87,16 @@ func (l *Logger) Level() zapcore.Level {
 	return l.zap.Level()
 }
 
+// Debug writes a record at the debug level.
 func (l *Logger) Debug(msg string, fields ...Field) { l.zap.Debug(msg, fields...) }
-func (l *Logger) Info(msg string, fields ...Field)  { l.zap.Info(msg, fields...) }
-func (l *Logger) Warn(msg string, fields ...Field)  { l.zap.Warn(msg, fields...) }
+
+// Info writes a record at the info level.
+func (l *Logger) Info(msg string, fields ...Field) { l.zap.Info(msg, fields...) }
+
+// Warn writes a record at the warn level.
+func (l *Logger) Warn(msg string, fields ...Field) { l.zap.Warn(msg, fields...) }
+
+// Error writes a record at the error level.
 func (l *Logger) Error(msg string, fields ...Field) { l.zap.Error(msg, fields...) }
 
 // Log writes at a level chosen at run time.

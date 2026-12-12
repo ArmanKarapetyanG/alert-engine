@@ -11,18 +11,17 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/lifecycle"
 )
 
-// HTTPComponent binds the listener during startup, so an occupied port fails
-// the process before later components begin work. Stop calls Shutdown, which
-// first runs the server's RegisterOnShutdown hooks: that is where event
-// streams are told to end, otherwise Shutdown would wait for them until its
-// timeout.
+// HTTPComponent returns the component that runs server. Event streams must end
+// in a RegisterOnShutdown hook, or Shutdown waits out its timeout.
 func HTTPComponent(name string, server *http.Server, shutdownTimeout time.Duration) lifecycle.Component {
 	var listener net.Listener
 
 	return lifecycle.Component{
 		Name: name,
-		Start: func(ctx context.Context) (err error) {
-			listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", server.Addr)
+		Start: func(ctx context.Context) error {
+			var err error
+			listener, err = new(net.ListenConfig).Listen(ctx, "tcp", server.Addr)
+
 			return err
 		},
 		Run: func(context.Context) error {

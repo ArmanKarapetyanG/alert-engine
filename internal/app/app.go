@@ -1,5 +1,4 @@
-// Package app assembles alertd's components in start order. The lifecycle
-// stops them in reverse: the HTTP server goes first, the database pool last.
+// Package app assembles alertd's components in start order.
 package app
 
 import (
@@ -21,34 +20,42 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/web"
 )
 
+const (
+	postgresName          = "postgres"
+	postgresRetryInterval = 500 * time.Millisecond
+)
+
 // New returns the components in start order.
-func New(logger *logx.Logger, cfg *config.AppConfig, diagnostics *diag.Server) ([]lifecycle.Component, error) {
+func New(cfg *config.AppConfig, logger *logx.Logger, diagnostics *diag.Server) ([]lifecycle.Component, error) {
 	pool, err := pgpool.New(cfg.Postgres)
 	if err != nil {
 		return nil, fmt.Errorf("create postgres pool: %w", err)
 	}
-	diagnostics.RegisterReady("postgres", pool.Ping)
+	diagnostics.RegisterReady(postgresName, pool.Ping)
 
-	api := rest.New(rest.Config{
-		Version:            buildinfo.Version,
-		HealthTimeout:      cfg.Runtime.HealthCheckTimeout,
-		StreamWriteTimeout: cfg.HTTP.StreamWriteTimeout,
-		MaxStreams:         cfg.HTTP.MaxStreams,
-	}, logger.Named("http"), web.Files, map[string]rest.Check{"postgres": pool.Ping})
+	checks := map[string]rest.Check{postgresName: pool.Ping}
+	api := rest.New(restConfig(cfg), logger.Named("http"), web.Files, checks)
 	server := newHTTPServer(cfg.HTTP, api.Handler())
 	server.RegisterOnShutdown(api.CloseStreams)
 
 	return []lifecycle.Component{
-		postgresComponent(pool, logger.Named("postgres")),
+		postgresComponent(pool, logger.Named(postgresName)),
 		HTTPComponent("http", server, cfg.HTTP.ShutdownTimeout),
 	}, nil
 }
 
-// postgresComponent waits for the database, applies migrations, and closes
-// the pool after every component that uses it has stopped.
+func restConfig(cfg *config.AppConfig) rest.Config {
+	return rest.Config{
+		Version:            buildinfo.Version,
+		HealthCheckTimeout: cfg.Runtime.HealthCheckTimeout,
+		StreamWriteTimeout: cfg.HTTP.StreamWriteTimeout,
+		MaxStreams:         cfg.HTTP.MaxStreams,
+	}
+}
+
 func postgresComponent(pool *pgxpool.Pool, logger *logx.Logger) lifecycle.Component {
 	return lifecycle.Component{
-		Name: "postgres",
+		Name: postgresName,
 		Start: func(ctx context.Context) error {
 			if err := waitReachable(ctx, pool); err != nil {
 				return err
@@ -68,10 +75,8 @@ func postgresComponent(pool *pgxpool.Pool, logger *logx.Logger) lifecycle.Compon
 	}
 }
 
-// waitReachable pings until PostgreSQL answers: after a host reboot both
-// containers start together and the first connections are refused.
+// After a host reboot both containers start together and the first connections are refused.
 func waitReachable(ctx context.Context, pool *pgxpool.Pool) error {
-	const retry = 500 * time.Millisecond
 	for {
 		err := pool.Ping(ctx)
 		if err == nil {
@@ -80,7 +85,7 @@ func waitReachable(ctx context.Context, pool *pgxpool.Pool) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("postgres is unreachable: %w", err)
-		case <-time.After(retry):
+		case <-time.After(postgresRetryInterval):
 		}
 	}
 }

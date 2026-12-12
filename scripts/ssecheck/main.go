@@ -1,17 +1,13 @@
-// Command ssecheck reads an event stream the way EventSource does: when the
-// stream ends it reconnects with Last-Event-ID. Once a few events have arrived
-// it restarts production alertd over SSH, and passes if every reconnect gets
-// 200 and no event id is skipped or repeated (PLAN §1.4).
-//
-//	go run ./scripts/ssecheck <site> [path]    path defaults to /api/stream-test
-//
-// It needs a stream that emits events by itself, such as /api/stream-test.
+// Command ssecheck follows an event stream as EventSource does, restarts
+// production alertd over SSH, and passes if every reconnect gets 200 and no
+// event id is skipped or repeated (PLAN §1.4).
 package main
 
 import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,98 +17,181 @@ import (
 )
 
 const (
+	defaultPath = "/api/stream-test"
+
 	restartAfter      = 3
 	eventsAfterResume = 3
 	maxConnects       = 10
+
+	checkTimeout   = 90 * time.Second
+	reconnectDelay = time.Second
+
+	sshHost        = "alert-engine"
+	restartCommand = "cd /opt/alert-engine && docker compose -f compose.prod.yaml restart alertd"
 )
+
+const (
+	exitOK      = 0
+	exitFailure = 1
+	exitUsage   = 2
+)
+
+type check struct {
+	url     string
+	started time.Time
+
+	lastID      uint64
+	afterResume int // events received on connections opened after the restart
+	failed      bool
+	restartAt   time.Time // zero until the restart is requested
+	restart     *exec.Cmd // nil until the restart is requested
+}
 
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: ssecheck <site> [path]")
-		os.Exit(2)
+		os.Exit(exitUsage)
 	}
-	site, path := os.Args[1], "/api/stream-test"
+	site, path := os.Args[1], defaultPath
 	if len(os.Args) > 2 {
 		path = os.Args[2]
 	}
-	t0 := time.Now()
-	say := func(format string, args ...any) {
-		fmt.Printf("%6.2fs %s\n", time.Since(t0).Seconds(), fmt.Sprintf(format, args...))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	os.Exit(run("https://" + site + path))
+}
+
+func run(url string) int {
+	c := &check{url: url, started: time.Now()}
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 
-	var (
-		lastID      uint64
-		restartAt   time.Time
-		restart     *exec.Cmd
-		afterResume int
-		ok          = true
-	)
-	for connects := 0; connects < maxConnects && afterResume < eventsAfterResume && ctx.Err() == nil; connects++ {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+site+path, nil)
-		req.Header.Set("Accept", "text/event-stream")
-		if lastID > 0 {
-			req.Header.Set("Last-Event-ID", strconv.FormatUint(lastID, 10))
-		}
-		began := time.Now()
-		resp, err := http.DefaultClient.Do(req)
+	if err := c.followStream(ctx); err != nil {
+		c.say("%v", err)
+		return exitFailure
+	}
+	c.waitForRestart()
+	if c.failed || c.afterResume < eventsAfterResume {
+		c.say("FAIL")
+		return exitFailure
+	}
+	c.say("PASS")
+
+	return exitOK
+}
+
+// followStream fails only if the restart cannot be started.
+func (c *check) followStream(ctx context.Context) error {
+	for connects := 0; connects < maxConnects && c.afterResume < eventsAfterResume && ctx.Err() == nil; connects++ {
+		response, err := c.connect(ctx)
 		if err != nil {
-			say("connect error: %v", err)
-			time.Sleep(time.Second)
+			c.say("connect error: %v", err)
+			time.Sleep(reconnectDelay)
+
 			continue
 		}
-		say("HTTP %d %s in %.2fs, Last-Event-ID=%d", resp.StatusCode, resp.Proto, time.Since(began).Seconds(), lastID)
-		if resp.StatusCode != http.StatusOK {
-			say("non-200: a browser EventSource would close here for good")
-			ok = false
-			resp.Body.Close()
-			break
+		if response.StatusCode != http.StatusOK {
+			c.say("non-200: a browser EventSource would close here for good")
+			c.failed = true
+			response.Body.Close()
+
+			return nil
 		}
-		resumed := !restartAt.IsZero()
-		lines := bufio.NewScanner(resp.Body)
-		for afterResume < eventsAfterResume && lines.Scan() {
-			line := lines.Text()
-			if !strings.HasPrefix(line, "id: ") {
-				continue
-			}
-			n, _ := strconv.ParseUint(strings.TrimPrefix(line, "id: "), 10, 64)
-			if n != lastID+1 {
-				say("id %d  <-- expected %d", n, lastID+1)
-				ok = false
-			} else {
-				say("id %d", n)
-			}
-			lastID = n
-			switch {
-			case resumed:
-				if afterResume == 0 {
-					say("first event after the restart: %.2fs after it began", time.Since(restartAt).Seconds())
-				}
-				afterResume++
-			case restartAt.IsZero() && n >= restartAfter:
-				restartAt = time.Now()
-				say("restarting alertd on the server")
-				restart = exec.Command("ssh", "alert-engine",
-					"cd /opt/alert-engine && docker compose -f compose.prod.yaml restart alertd")
-				if err := restart.Start(); err != nil {
-					say("ssh: %v", err)
-					os.Exit(1)
-				}
-			}
+		err = c.readEvents(response.Body)
+		response.Body.Close()
+		if err != nil {
+			return err
 		}
-		if afterResume < eventsAfterResume {
-			say("stream ended (%v)", lines.Err())
-		}
-		resp.Body.Close()
 	}
-	if restart != nil {
-		_ = restart.Wait()
+
+	return nil
+}
+
+func (c *check) connect(ctx context.Context) (*http.Response, error) {
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	request.Header.Set("Accept", "text/event-stream")
+	if c.lastID > 0 {
+		request.Header.Set("Last-Event-ID", strconv.FormatUint(c.lastID, 10))
 	}
-	if ok && afterResume >= eventsAfterResume {
-		say("PASS")
+	began := time.Now()
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	c.say("HTTP %d %s in %.2fs, Last-Event-ID=%d", response.StatusCode, response.Proto, time.Since(began).Seconds(), c.lastID)
+
+	return response, nil
+}
+
+// readEvents counts events as after the restart only on a connection opened after its request.
+func (c *check) readEvents(body io.Reader) error {
+	resumed := !c.restartAt.IsZero()
+	lines := bufio.NewScanner(body)
+	for c.afterResume < eventsAfterResume && lines.Scan() {
+		field, found := strings.CutPrefix(lines.Text(), "id: ")
+		if !found {
+			continue
+		}
+		// An id that does not parse is reported as out of order.
+		id, _ := strconv.ParseUint(field, 10, 64)
+		if err := c.handleEvent(id, resumed); err != nil {
+			return err
+		}
+	}
+	if c.afterResume < eventsAfterResume {
+		c.say("stream ended (%v)", lines.Err())
+	}
+
+	return nil
+}
+
+func (c *check) handleEvent(id uint64, resumed bool) error {
+	c.checkOrder(id)
+	switch {
+	case resumed:
+		c.countAfterResume()
+	case c.restartAt.IsZero() && id >= restartAfter:
+		return c.requestRestart()
+	}
+
+	return nil
+}
+
+func (c *check) checkOrder(id uint64) {
+	expected := c.lastID + 1
+	c.lastID = id
+	if id == expected {
+		c.say("id %d", id)
 		return
 	}
-	say("FAIL")
-	os.Exit(1)
+	c.say("id %d  <-- expected %d", id, expected)
+	c.failed = true
+}
+
+func (c *check) countAfterResume() {
+	if c.afterResume == 0 {
+		c.say("first event after the restart: %.2fs after it began", time.Since(c.restartAt).Seconds())
+	}
+	c.afterResume++
+}
+
+// requestRestart does not wait: the stream is expected to break while the restart runs.
+func (c *check) requestRestart() error {
+	c.restartAt = time.Now()
+	c.say("restarting alertd on the server")
+	c.restart = exec.Command("ssh", sshHost, restartCommand)
+	if err := c.restart.Start(); err != nil {
+		return fmt.Errorf("ssh: %w", err)
+	}
+
+	return nil
+}
+
+// waitForRestart ignores the exit status: the verdict is what the stream did.
+func (c *check) waitForRestart() {
+	if c.restart != nil {
+		_ = c.restart.Wait()
+	}
+}
+
+func (c *check) say(format string, args ...any) {
+	fmt.Printf("%6.2fs %s\n", time.Since(c.started).Seconds(), fmt.Sprintf(format, args...))
 }

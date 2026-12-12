@@ -1,5 +1,4 @@
-// Package config holds the settings of alertd: a YAML file named by
-// CONFIG_PATH, overridden by environment variables (SPEC §19.1).
+// Package config holds the settings of alertd (SPEC §19.1).
 package config
 
 import (
@@ -13,6 +12,8 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/diag"
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/pgpool"
 )
+
+const noEnvPrefix = ""
 
 // AppConfig holds application settings loaded from YAML and environment variables.
 type AppConfig struct {
@@ -28,17 +29,13 @@ type AppConfig struct {
 
 // HTTPConfig controls the public listener: the API, event streams and the UI.
 type HTTPConfig struct {
-	Address           string        `yaml:"address" env:"ADDRESS"`
-	ReadHeaderTimeout time.Duration `yaml:"readHeaderTimeout" env:"READ_HEADER_TIMEOUT"`
-	ReadTimeout       time.Duration `yaml:"readTimeout" env:"READ_TIMEOUT"`
-	WriteTimeout      time.Duration `yaml:"writeTimeout" env:"WRITE_TIMEOUT"`
-	IdleTimeout       time.Duration `yaml:"idleTimeout" env:"IDLE_TIMEOUT"`
-	// ShutdownTimeout bounds http.Server.Shutdown after the event streams are
-	// closed; it only has to cover ordinary requests.
-	ShutdownTimeout time.Duration `yaml:"shutdownTimeout" env:"SHUTDOWN_TIMEOUT"`
-	MaxHeaderBytes  int           `yaml:"maxHeaderBytes" env:"MAX_HEADER_BYTES"`
-	// StreamWriteTimeout is the deadline of each write to an event stream; it
-	// replaces WriteTimeout, which would otherwise cut every stream.
+	Address            string        `yaml:"address" env:"ADDRESS"`
+	ReadHeaderTimeout  time.Duration `yaml:"readHeaderTimeout" env:"READ_HEADER_TIMEOUT"`
+	ReadTimeout        time.Duration `yaml:"readTimeout" env:"READ_TIMEOUT"`
+	WriteTimeout       time.Duration `yaml:"writeTimeout" env:"WRITE_TIMEOUT"`
+	IdleTimeout        time.Duration `yaml:"idleTimeout" env:"IDLE_TIMEOUT"`
+	ShutdownTimeout    time.Duration `yaml:"shutdownTimeout" env:"SHUTDOWN_TIMEOUT"`
+	MaxHeaderBytes     int           `yaml:"maxHeaderBytes" env:"MAX_HEADER_BYTES"`
 	StreamWriteTimeout time.Duration `yaml:"streamWriteTimeout" env:"STREAM_WRITE_TIMEOUT"`
 	MaxStreams         int64         `yaml:"maxStreams" env:"MAX_STREAMS"`
 }
@@ -47,15 +44,14 @@ type HTTPConfig struct {
 type RuntimeConfig struct {
 	HealthCheckTimeout time.Duration `yaml:"healthCheckTimeout" env:"HEALTH_CHECK_TIMEOUT"`
 	StartupTimeout     time.Duration `yaml:"startupTimeout" env:"STARTUP_TIMEOUT"`
-	// StopTimeout bounds the whole shutdown; keep it below the container's
-	// stop_grace_period, or the process is killed before it drains.
+	// StopTimeout must stay below the container's stop_grace_period.
 	StopTimeout time.Duration `yaml:"stopTimeout" env:"STOP_TIMEOUT"`
 }
 
 // New loads YAML configuration, applies environment overrides, and validates it.
 func New() (*AppConfig, error) {
 	cfg := &AppConfig{}
-	if err := conf.Load(cfg, ""); err != nil {
+	if err := conf.Load(cfg, noEnvPrefix); err != nil {
 		return nil, fmt.Errorf("load configuration: %w", err)
 	}
 
@@ -74,8 +70,9 @@ func (c *AppConfig) Validate() error {
 	if c.HTTP.ShutdownTimeout >= c.Runtime.StopTimeout {
 		errs = append(errs, errors.New("http.shutdownTimeout must be shorter than runtime.stopTimeout"))
 	}
+	errs = append(errs, c.HTTP.validate(), c.Runtime.validate(), validatePostgres(c.Postgres))
 
-	return errors.Join(append(errs, c.HTTP.validate(), c.Runtime.validate(), validatePostgres(c.Postgres))...)
+	return errors.Join(errs...)
 }
 
 func (c *HTTPConfig) validate() error {

@@ -12,9 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Config describes one PostgreSQL primary. Under the POSTGRES_ prefix the
-// environment names match the official postgres image (POSTGRES_USER,
-// POSTGRES_PASSWORD, POSTGRES_DB), so one env file serves both containers.
+// Config describes one PostgreSQL primary; its environment names match the official postgres image.
 type Config struct {
 	Host            string        `yaml:"host" env:"HOST"`
 	Port            string        `yaml:"port" env:"PORT"`
@@ -38,28 +36,37 @@ func (c Config) Validate() error {
 
 // New creates a lazy pool; it does not wait for a connection.
 func New(cfg Config) (*pgxpool.Pool, error) {
-	dsn := url.URL{
-		Scheme: "postgres",
-		User:   url.UserPassword(cfg.User, cfg.Password),
-		Host:   net.JoinHostPort(cfg.Host, cfg.Port),
-		Path:   "/" + cfg.Database,
-	}
-	if cfg.SSLMode != "" {
-		dsn.RawQuery = url.Values{"sslmode": {cfg.SSLMode}}.Encode()
-	}
-	poolConfig, err := pgxpool.ParseConfig(dsn.String())
+	poolConfig, err := pgxpool.ParseConfig(cfg.connString())
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
-	if cfg.MaxOpenConns > 0 {
-		poolConfig.MaxConns = int32(cfg.MaxOpenConns) //nolint:gosec // Bounded by configuration validation.
-	}
-	if cfg.ConnMaxLifeTime > 0 {
-		poolConfig.MaxConnLifetime = cfg.ConnMaxLifeTime
-	}
-	if cfg.ConnMaxIdleTime > 0 {
-		poolConfig.MaxConnIdleTime = cfg.ConnMaxIdleTime
-	}
+	cfg.applyLimits(poolConfig)
 
 	return pgxpool.NewWithConfig(context.Background(), poolConfig)
+}
+
+func (c Config) connString() string {
+	target := url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(c.User, c.Password),
+		Host:   net.JoinHostPort(c.Host, c.Port),
+		Path:   "/" + c.Database,
+	}
+	if c.SSLMode != "" {
+		target.RawQuery = url.Values{"sslmode": {c.SSLMode}}.Encode()
+	}
+
+	return target.String()
+}
+
+func (c Config) applyLimits(poolConfig *pgxpool.Config) {
+	if c.MaxOpenConns > 0 {
+		poolConfig.MaxConns = int32(c.MaxOpenConns) //nolint:gosec // Bounded by configuration validation.
+	}
+	if c.ConnMaxLifeTime > 0 {
+		poolConfig.MaxConnLifetime = c.ConnMaxLifeTime
+	}
+	if c.ConnMaxIdleTime > 0 {
+		poolConfig.MaxConnIdleTime = c.ConnMaxIdleTime
+	}
 }
