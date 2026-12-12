@@ -78,7 +78,7 @@ func readRecording(path string) (*recordedFrames, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // read-only: a failed close loses nothing
 
 	recorded := &recordedFrames{entries: map[string]json.RawMessage{}}
 	scanner := bufio.NewScanner(file)

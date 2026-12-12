@@ -115,13 +115,17 @@ firewall, time sync); the steps after it are in the script's header.
 ## Layout
 
 ```
-cmd/alertd           the service
-cmd/loadgen          mock feed; rule seeder and verifier on the day
-internal/api/rest    HTTP API, event streams, embedded UI
-internal/loadgen     mock feed: price walk, profile, WebSocket framing, server
+cmd/alertd           main without logic; the commands are in internal/command
+cmd/loadgen          mock Twelve Data feed
+app/rule             rules: the rule language (condition), API, validation, SQL
+app/alert            alerts: API, SQL
+app/stream           the tick path: state machine, event loop, POST /eval/ticks
+app/market           Twelve Data: the WebSocket feed (REST client next)
+internal/command     cobra commands: serve, healthcheck
 internal/app         component wiring and start/stop order
-internal/adapters    PostgreSQL
-internal/platform    config, logging, lifecycle, diagnostics
+internal/platform    config, HTTP engine (gin), events, lifecycle, diagnostics
+internal/adapters    PostgreSQL migrator
+internal/loadgen     mock feed: price walk, profile, WebSocket framing, server
 migrations           embedded SQL, applied at start-up
 web                  static UI (no build step)
 deployments          Compose files and Caddyfile
@@ -130,5 +134,14 @@ scripts              deploy, server bootstrap, feed recording and analysis
 
 ## Decision log
 
-One line per decision on the day, written when it is made: time (Limassol),
-decision, reason.
+One line per decision on the day, written when it is made: time (laptop, GMT+3),
+decision, reason. The design itself is [docs/DESIGN.md](docs/DESIGN.md).
+
+- 12:40 Order of levels: foundation, 2, 3, 1, 6, 5, 4, 7, 9, 8: the public evals cover 1, 2, 3 and 6.
+- 12:42 Event-driven architecture: domains talk through in-process events, each engine is an event loop that owns its state. The human's decision.
+- 12:44 An alert is identified by (rule, symbol, ordinal of the firing), not by `triggered_at`: WebSocket ticks share a timestamp and a rule can fire twice within it.
+- 12:44 A crossing compares with the previous tick of the symbol, not of the rule: a rule created between two ticks still sees the crossing.
+- 12:44 A rule is daily when it reads a `1day` indicator or a `field`; every other rule runs on the stream. Any rule can be backtested.
+- 12:44 Unknown top-level keys of a rule are ignored, unknown keys inside a condition are a `400`: a typo in a condition must not pass silently.
+- 12:46 The SSE helper, the stream test and the loadgen stubs are deleted: nothing uses them.
+- 12:58 `rules.condition` is `json`, not `jsonb`: `GET /rules` returns a condition as it was written.

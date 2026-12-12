@@ -4,17 +4,17 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ArmanKarapetyanG/alert-engine/internal/adapters/postgres"
-	"github.com/ArmanKarapetyanG/alert-engine/internal/api/rest"
 	"github.com/ArmanKarapetyanG/alert-engine/internal/buildinfo"
 	"github.com/ArmanKarapetyanG/alert-engine/internal/config"
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/diag"
+	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/httpx"
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/lifecycle"
-	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/logx"
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/pgpool"
 	"github.com/ArmanKarapetyanG/alert-engine/migrations"
 	"github.com/ArmanKarapetyanG/alert-engine/web"
@@ -26,30 +26,30 @@ const (
 )
 
 // New returns the components in start order.
-func New(cfg *config.AppConfig, logger *logx.Logger, diagnostics *diag.Server) ([]lifecycle.Component, error) {
+func New(cfg *config.AppConfig, logger *slog.Logger, diagnostics *diag.Server) ([]lifecycle.Component, error) {
 	pool, err := pgpool.New(cfg.Postgres)
 	if err != nil {
 		return nil, fmt.Errorf("create postgres pool: %w", err)
 	}
 	diagnostics.RegisterReady(postgresName, pool.Ping)
 
-	checks := map[string]rest.Check{postgresName: pool.Ping}
-	api := rest.New(rest.Config{
-		Version:            buildinfo.Version,
-		HealthCheckTimeout: cfg.Runtime.HealthCheckTimeout,
-		StreamWriteTimeout: cfg.HTTP.StreamWriteTimeout,
-		MaxStreams:         cfg.HTTP.MaxStreams,
-	}, logger.Named("http"), web.Files, checks)
-	server := newHTTPServer(cfg.HTTP, api.Handler())
-	server.RegisterOnShutdown(api.CloseStreams)
+	engine := httpx.New(logger.With("component", "http"))
+	httpx.Health(engine, buildinfo.Version, cfg.Runtime.HealthCheckTimeout,
+		map[string]func(context.Context) error{postgresName: pool.Ping})
+	httpx.Static(engine, web.Files)
 
-	return []lifecycle.Component{
-		postgresComponent(pool, logger.Named(postgresName)),
-		HTTPComponent("http", server, cfg.HTTP.ShutdownTimeout),
-	}, nil
+	domains, err := wireDomains(cfg, logger, pool, engine)
+	if err != nil {
+		return nil, err
+	}
+
+	components := []lifecycle.Component{postgresComponent(pool, logger.With("component", postgresName))}
+	components = append(components, domains...)
+
+	return append(components, HTTPComponent("http", newHTTPServer(cfg.HTTP, engine), cfg.HTTP.ShutdownTimeout)), nil
 }
 
-func postgresComponent(pool *pgxpool.Pool, logger *logx.Logger) lifecycle.Component {
+func postgresComponent(pool *pgxpool.Pool, logger *slog.Logger) lifecycle.Component {
 	return lifecycle.Component{
 		Name: postgresName,
 		Start: func(ctx context.Context) error {
@@ -61,7 +61,7 @@ func postgresComponent(pool *pgxpool.Pool, logger *logx.Logger) lifecycle.Compon
 			if err != nil {
 				return fmt.Errorf("migrate: %w", err)
 			}
-			logger.Info("schema is up to date", logx.Strings("applied", applied))
+			logger.Info("schema is up to date", "applied", applied)
 
 			return nil
 		},

@@ -1,10 +1,11 @@
-// Package config holds the settings of alertd (SPEC §19.1).
+// Package config holds the settings of alertd.
 package config
 
 import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -23,19 +24,50 @@ type AppConfig struct {
 	Diag     diag.Config   `yaml:"diag" envPrefix:"DIAG_"`
 	Postgres pgpool.Config `yaml:"postgres" envPrefix:"POSTGRES_"`
 	Runtime  RuntimeConfig `yaml:"runtime" envPrefix:"RUNTIME_"`
+
+	TwelveData TwelveDataConfig `yaml:"twelveData" envPrefix:"TD_"`
+	Eval       EvalConfig       `yaml:"eval" envPrefix:"EVAL_"`
 }
 
-// HTTPConfig controls the public listener: the API, event streams and the UI.
+// HTTPConfig controls the public listener: the API and the UI.
 type HTTPConfig struct {
-	Address            string        `yaml:"address" env:"ADDRESS"`
-	ReadHeaderTimeout  time.Duration `yaml:"readHeaderTimeout" env:"READ_HEADER_TIMEOUT"`
-	ReadTimeout        time.Duration `yaml:"readTimeout" env:"READ_TIMEOUT"`
-	WriteTimeout       time.Duration `yaml:"writeTimeout" env:"WRITE_TIMEOUT"`
-	IdleTimeout        time.Duration `yaml:"idleTimeout" env:"IDLE_TIMEOUT"`
-	ShutdownTimeout    time.Duration `yaml:"shutdownTimeout" env:"SHUTDOWN_TIMEOUT"`
-	MaxHeaderBytes     int           `yaml:"maxHeaderBytes" env:"MAX_HEADER_BYTES"`
-	StreamWriteTimeout time.Duration `yaml:"streamWriteTimeout" env:"STREAM_WRITE_TIMEOUT"`
-	MaxStreams         int64         `yaml:"maxStreams" env:"MAX_STREAMS"`
+	Address           string        `yaml:"address" env:"ADDRESS"`
+	ReadHeaderTimeout time.Duration `yaml:"readHeaderTimeout" env:"READ_HEADER_TIMEOUT"`
+	ReadTimeout       time.Duration `yaml:"readTimeout" env:"READ_TIMEOUT"`
+	WriteTimeout      time.Duration `yaml:"writeTimeout" env:"WRITE_TIMEOUT"`
+	IdleTimeout       time.Duration `yaml:"idleTimeout" env:"IDLE_TIMEOUT"`
+	ShutdownTimeout   time.Duration `yaml:"shutdownTimeout" env:"SHUTDOWN_TIMEOUT"`
+	MaxHeaderBytes    int           `yaml:"maxHeaderBytes" env:"MAX_HEADER_BYTES"`
+}
+
+// TwelveDataConfig locates the market data API. The key is a secret: it comes
+// from the environment or a file, never from YAML, and is never logged.
+type TwelveDataConfig struct {
+	WSURL            string `yaml:"wsURL" env:"WS_URL"` // empty: the feed is off
+	RESTURL          string `yaml:"restURL" env:"REST_URL"`
+	APIKey           string `yaml:"-" env:"API_KEY"`
+	APIKeyFile       string `yaml:"apiKeyFile" env:"API_KEY_FILE"`
+	CreditsPerMinute int    `yaml:"creditsPerMinute" env:"CREDITS_PER_MINUTE"`
+}
+
+// Key returns the API key, read from APIKeyFile when APIKey is empty; it is
+// empty when neither is set.
+func (c TwelveDataConfig) Key() (string, error) {
+	if c.APIKey != "" || c.APIKeyFile == "" {
+		return c.APIKey, nil
+	}
+
+	content, err := os.ReadFile(c.APIKeyFile)
+	if err != nil {
+		return "", fmt.Errorf("read twelveData.apiKeyFile: %w", err)
+	}
+
+	return strings.TrimSpace(string(content)), nil
+}
+
+// EvalConfig guards POST /eval/ticks; an empty Token rejects every request with 401.
+type EvalConfig struct {
+	Token string `yaml:"-" env:"TOKEN"`
 }
 
 // RuntimeConfig bounds process start-up, shutdown and probes.
@@ -68,6 +100,9 @@ func (c *AppConfig) Validate() error {
 	if c.HTTP.ShutdownTimeout >= c.Runtime.StopTimeout {
 		errs = append(errs, errors.New("http.shutdownTimeout must be shorter than runtime.stopTimeout"))
 	}
+	if c.TwelveData.CreditsPerMinute <= 0 {
+		errs = append(errs, errors.New("twelveData.creditsPerMinute must be positive"))
+	}
 	errs = append(errs, c.HTTP.validate(), c.Runtime.validate(), validatePostgres(c.Postgres))
 
 	return errors.Join(errs...)
@@ -78,19 +113,18 @@ func (c *HTTPConfig) validate() error {
 		return errors.New("http.address is required")
 	}
 	for name, d := range map[string]time.Duration{
-		"readHeaderTimeout":  c.ReadHeaderTimeout,
-		"readTimeout":        c.ReadTimeout,
-		"writeTimeout":       c.WriteTimeout,
-		"idleTimeout":        c.IdleTimeout,
-		"shutdownTimeout":    c.ShutdownTimeout,
-		"streamWriteTimeout": c.StreamWriteTimeout,
+		"readHeaderTimeout": c.ReadHeaderTimeout,
+		"readTimeout":       c.ReadTimeout,
+		"writeTimeout":      c.WriteTimeout,
+		"idleTimeout":       c.IdleTimeout,
+		"shutdownTimeout":   c.ShutdownTimeout,
 	} {
 		if d <= 0 {
 			return fmt.Errorf("http.%s must be positive", name)
 		}
 	}
-	if c.MaxHeaderBytes <= 0 || c.MaxStreams <= 0 {
-		return errors.New("http.maxHeaderBytes and http.maxStreams must be positive")
+	if c.MaxHeaderBytes <= 0 {
+		return errors.New("http.maxHeaderBytes must be positive")
 	}
 
 	return nil

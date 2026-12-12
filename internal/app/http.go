@@ -11,8 +11,8 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/lifecycle"
 )
 
-// HTTPComponent returns the component that runs server. Event streams must end
-// in a RegisterOnShutdown hook, or Shutdown waits out its timeout.
+// HTTPComponent returns the component that runs server. Long-lived responses must
+// end in a RegisterOnShutdown hook, or Shutdown waits out its timeout.
 func HTTPComponent(name string, server *http.Server, shutdownTimeout time.Duration) lifecycle.Component {
 	var listener net.Listener
 

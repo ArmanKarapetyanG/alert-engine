@@ -1,0 +1,115 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/ArmanKarapetyanG/alert-engine/app/rule"
+	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/event"
+)
+
+type memoryStore struct {
+	mu    sync.Mutex
+	next  int64
+	rules map[int64]rule.Rule
+}
+
+func (m *memoryStore) Create(_ context.Context, r *rule.Rule) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.next++
+	r.ID = m.next
+	if m.rules == nil {
+		m.rules = map[int64]rule.Rule{}
+	}
+	m.rules[r.ID] = *r
+	return nil
+}
+
+func (m *memoryStore) List(_ context.Context, userID string) ([]rule.Rule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []rule.Rule{}
+	for id := int64(1); id <= m.next; id++ {
+		if r, ok := m.rules[id]; ok && r.UserID == userID {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (m *memoryStore) Get(_ context.Context, userID string, id int64) (*rule.Rule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rules[id]
+	if !ok || r.UserID != userID {
+		return nil, rule.ErrNotFound
+	}
+	return &r, nil
+}
+
+func (m *memoryStore) Delete(_ context.Context, userID string, id int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.rules[id]; !ok || r.UserID != userID {
+		return rule.ErrNotFound
+	}
+	delete(m.rules, id)
+	return nil
+}
+
+func (m *memoryStore) Count(_ context.Context, userID string) (int, error) {
+	rules, err := m.List(context.Background(), userID)
+	return len(rules), err
+}
+
+// Bodies V01-V08 are the public validation cases of .task/evals/public_cases.json.
+func TestCreate(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		reason  string // a part of the 400 reason; empty means the rule is accepted
+		symbols []string
+	}{
+		{"V01 unsupported interval", `{"name": "bad interval", "symbols": ["EUR/USD"], "condition": {"left": {"indicator": {"name": "rsi", "interval": "13min", "time_period": 14}}, "op": "lt", "right": {"value": 30}}}`, "13min", nil},
+		{"V02 unknown operator", `{"name": "bad op", "symbols": ["EUR/USD"], "condition": {"left": {"price": {}}, "op": "between", "right": {"value": 1}}}`, "between", nil},
+		{"V03 unknown operand", `{"name": "bad operand", "symbols": ["EUR/USD"], "condition": {"left": {"vibes": {}}, "op": "gt", "right": {"value": 1}}}`, "vibes", nil},
+		{"V04 missing right", `{"name": "no right", "symbols": ["EUR/USD"], "condition": {"left": {"price": {}}, "op": "gt"}}`, "right", nil},
+		{"V05 empty symbols", `{"name": "no symbols", "symbols": [], "condition": {"left": {"price": {}}, "op": "gt", "right": {"value": 1}}}`, "symbols: must be a non-empty array", nil},
+		{"V06 malformed JSON", `{"name": `, "body: must be a JSON object", nil},
+		{"V07 daily rule", `{"name": "ok daily", "symbols": ["AAPL"], "condition": {"left": {"indicator": {"name": "rsi", "interval": "1day", "time_period": 14}}, "op": "lt", "right": {"value": 30}}}`, "", []string{"AAPL"}},
+		{"V08 stream rule", `{"name": "ok stream", "symbols": ["EUR/USD"], "condition": {"left": {"price": {}}, "op": "crosses_above", "right": {"value": 1.085}}}`, "", []string{"EUR/USD"}},
+		{"symbols missing", `{"condition": {"left": {"price": {}}, "op": "gt", "right": {"value": 1}}}`, "symbols: must be a non-empty array", nil},
+		{"symbol with a comma", `{"symbols": ["AAPL", "EUR/USD", "AAPL,MSFT"], "condition": {"left": {"price": {}}, "op": "gt", "right": {"value": 1}}}`, "symbols[2]:", nil},
+		{"symbol not a string", `{"symbols": [1], "condition": {"left": {"price": {}}, "op": "gt", "right": {"value": 1}}}`, "symbols[0]: must be a string", nil},
+		{"condition missing", `{"symbols": ["AAPL"]}`, "condition: required", nil},
+		{"duplicates dropped", `{"symbols": ["AAPL", "MSFT", "AAPL"], "condition": {"left": {"price": {}}, "op": "gt", "right": {"value": 1}}}`, "", []string{"AAPL", "MSFT"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := New(&memoryStore{}, &event.Topic[rule.Created]{}, &event.Topic[rule.Deleted]{})
+
+			got, err := s.Create(context.Background(), "u1", []byte(tt.body))
+
+			if tt.reason == "" {
+				if err != nil {
+					t.Fatalf("Create() error = %v, want success", err)
+				}
+				if strings.Join(got.Symbols, " ") != strings.Join(tt.symbols, " ") {
+					t.Errorf("symbols = %v, want %v", got.Symbols, tt.symbols)
+				}
+				return
+			}
+			var invalid *rule.InvalidError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("Create() error = %v, want InvalidError", err)
+			}
+			if !strings.Contains(invalid.Reason, tt.reason) {
+				t.Errorf("reason = %q, want it to contain %q", invalid.Reason, tt.reason)
+			}
+		})
+	}
+}

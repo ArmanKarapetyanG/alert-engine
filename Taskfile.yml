@@ -125,13 +125,6 @@ tasks:
     cmds:
       - ssh -t {{.HOST}} 'cd {{.DIR}} && docker compose -f compose.prod.yaml exec postgres sh -c "psql -U \$POSTGRES_USER -d \$POSTGRES_DB"'
 
-  prod:flood:
-    desc: 'Load run against production: task prod:flood RATE=50000 DURATION=30s'
-    cmds:
-      # --use-aliases: without it a "compose run" container has no service
-      # name on the network, and alertd could not reach ws://mockfeed:9900.
-      - ssh {{.HOST}} 'cd {{.DIR}} && RATE={{.RATE | default "50000"}} DURATION={{.DURATION | default "30s"}} docker compose -f compose.prod.yaml --profile flood run --rm --use-aliases mockfeed'
-
   feed:
     desc: 'Mock Twelve Data feed on :9900: task feed -- --rate 50000 --firehose'
     cmds:

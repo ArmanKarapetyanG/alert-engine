@@ -74,7 +74,7 @@ func (r *recorder) write(names []string, ticks []tickRecord, sendNs int64) {
 
 func (r *recorder) fail(err error) {
 	r.err = err
-	fmt.Fprintf(r.log, "feed: --record stopped: %v\n", err)
+	_, _ = fmt.Fprintf(r.log, "feed: --record stopped: %v\n", err)
 }
 
 // close must be called after the pump stopped; a nil recorder has nothing to close.

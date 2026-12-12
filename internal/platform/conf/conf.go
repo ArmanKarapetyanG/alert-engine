@@ -25,9 +25,13 @@ func Load(target any, prefix string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	// Closing a file opened for reading cannot lose data.
+	defer func() { _ = file.Close() }()
+	// A misspelled key is an error, not a setting silently left at its zero value.
+	decoder := yaml.NewDecoder(file)
+	decoder.KnownFields(true)
 	// An empty file decodes to io.EOF: every setting may come from the environment.
-	if err = yaml.NewDecoder(file).Decode(target); err != nil && !errors.Is(err, io.EOF) {
+	if err = decoder.Decode(target); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("parse %s: %w", path, err)
 	}
 

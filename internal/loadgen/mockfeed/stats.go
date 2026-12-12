@@ -98,7 +98,7 @@ func (f *Feed) statusLoop(stop <-chan struct{}) {
 			f.stats.meanTarget.Store(math.Float64bits(target))
 
 			s := f.status(now)
-			fmt.Fprintf(f.log, "feed: target %.0f/s actual %.0f/s conns %d subscribed %d behind %d skipped %d dup %d late %d drops %d%s\n",
+			_, _ = fmt.Fprintf(f.log, "feed: target %.0f/s actual %.0f/s conns %d subscribed %d behind %d skipped %d dup %d late %d drops %d%s\n",
 				target, actual, s.ActiveConnections, s.SubscribedSymbols, s.Behind, s.Skipped, s.Dup, s.Late, s.Drops, stalledMark(s.Stalled))
 			last, lastSent = now, sent
 		}

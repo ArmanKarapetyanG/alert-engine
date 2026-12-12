@@ -10,8 +10,7 @@
   <main>
     <h1>Alert Engine</h1>
     <p class="muted">
-      Real-time alerts on a live market feed, in Go. The engine is built on
-      12 Dec 2026; until then this page checks the delivery path.
+      Rule-based alerts on a live market feed, in Go.
     </p>
 
     <section class="tiles" aria-label="Service">
@@ -22,30 +21,6 @@
       <div class="tile">
         <span class="label">health</span>
         <span class="value" id="service-health">…</span>
-      </div>
-    </section>
-
-    <h2>Event stream check</h2>
-    <p class="muted">
-      A counter arrives once a second. Restart the service: the stream must
-      come back by itself and continue from the last number, not from zero.
-    </p>
-    <section class="tiles" aria-label="Event stream">
-      <div class="tile">
-        <span class="label">stream</span>
-        <span class="value" id="stream-state">connecting</span>
-      </div>
-      <div class="tile">
-        <span class="label">last event</span>
-        <span class="value" id="last-event">–</span>
-      </div>
-      <div class="tile">
-        <span class="label">resumed from</span>
-        <span class="value" id="resumed-from">–</span>
-      </div>
-      <div class="tile">
-        <span class="label">reconnects</span>
-        <span class="value" id="reconnect-count">0</span>
       </div>
     </section>
   </main>

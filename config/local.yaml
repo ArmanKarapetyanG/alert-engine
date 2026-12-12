@@ -9,13 +9,12 @@ runtime:
 http:
   address: ':8080'
   readHeaderTimeout: 5s
-  readTimeout: 10s
-  writeTimeout: 10s
+  # A backtest may wait for the next credit minute.
+  readTimeout: 30s
+  writeTimeout: 150s
   idleTimeout: 2m
   shutdownTimeout: 3s
   maxHeaderBytes: 16384
-  streamWriteTimeout: 5s
-  maxStreams: 1000
 diag:
   port: 9203
 postgres:
@@ -27,3 +26,8 @@ postgres:
   sslmode: disable
   maxOpenConns: 10
   connMaxLifeTime: 5m
+twelveData:
+  # Empty: no feed. For the mock feed: TD_WS_URL=ws://127.0.0.1:9900/v1/quotes/price
+  wsURL: ''
+  restURL: https://api.twelvedata.com
+  creditsPerMinute: 610

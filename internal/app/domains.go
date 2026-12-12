@@ -1,0 +1,63 @@
+package app
+
+import (
+	"fmt"
+	"log/slog"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	alertcontroller "github.com/ArmanKarapetyanG/alert-engine/app/alert/controller"
+	alertrepository "github.com/ArmanKarapetyanG/alert-engine/app/alert/repository"
+	alertservice "github.com/ArmanKarapetyanG/alert-engine/app/alert/service"
+	"github.com/ArmanKarapetyanG/alert-engine/app/market"
+	marketworker "github.com/ArmanKarapetyanG/alert-engine/app/market/worker"
+	"github.com/ArmanKarapetyanG/alert-engine/app/rule"
+	rulecontroller "github.com/ArmanKarapetyanG/alert-engine/app/rule/controller"
+	rulerepository "github.com/ArmanKarapetyanG/alert-engine/app/rule/repository"
+	ruleservice "github.com/ArmanKarapetyanG/alert-engine/app/rule/service"
+	streamcontroller "github.com/ArmanKarapetyanG/alert-engine/app/stream/controller"
+	streamrepository "github.com/ArmanKarapetyanG/alert-engine/app/stream/repository"
+	streamservice "github.com/ArmanKarapetyanG/alert-engine/app/stream/service"
+	streamworker "github.com/ArmanKarapetyanG/alert-engine/app/stream/worker"
+	"github.com/ArmanKarapetyanG/alert-engine/internal/config"
+	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/event"
+	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/lifecycle"
+)
+
+// feedQueue bounds the ticks waiting between the feed and the stream event
+// loop; at the bound the feed reader blocks.
+const feedQueue = 16384
+
+// wireDomains builds the domains of app/ and connects them by events: the rules
+// service publishes rule changes, the stream event loop subscribes, and the
+// feed follows the loop's live symbols. The returned workers start after
+// postgres and before http, so the first request already sees every rule.
+func wireDomains(cfg *config.AppConfig, logger *slog.Logger, pool *pgxpool.Pool, engine *gin.Engine) ([]lifecycle.Component, error) {
+	key, err := cfg.TwelveData.Key()
+	if err != nil {
+		return nil, fmt.Errorf("read the Twelve Data key: %w", err)
+	}
+
+	rules := rulerepository.New(pool, logger.With("component", "rules"))
+	created, deleted := &event.Topic[rule.Created]{}, &event.Topic[rule.Deleted]{}
+	rulecontroller.New(ruleservice.New(rules, created, deleted), logger.With("component", "rules")).Register(engine)
+
+	alertcontroller.New(alertservice.New(alertrepository.New(pool)), logger.With("component", "alerts")).Register(engine)
+
+	ticks := make(chan market.Tick, feedQueue)
+	loop := streamworker.New(streamservice.New(), streamrepository.New(pool), rules, ticks, logger.With("component", "stream"))
+	created.Subscribe(loop.RuleCreated)
+	deleted.Subscribe(loop.RuleDeleted)
+	streamcontroller.New(loop, cfg.Eval.Token, logger.With("component", "stream")).Register(engine)
+
+	components := []lifecycle.Component{{Name: "stream", Start: loop.Start, Run: loop.Run}}
+	if cfg.TwelveData.WSURL == "" {
+		logger.Warn("the feed is off: twelveData.wsURL is empty")
+		return components, nil
+	}
+	feed := marketworker.New(marketworker.Config{URL: cfg.TwelveData.WSURL, APIKey: key},
+		loop.Symbols, loop.SymbolsChanged(), ticks, logger.With("component", "feed"))
+
+	return append(components, lifecycle.Component{Name: "feed", Run: feed.Run}), nil
+}

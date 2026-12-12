@@ -23,7 +23,7 @@ func feed(args []string, getenv func(string) string, stderr io.Writer) int {
 		return 0
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "loadgen feed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "loadgen feed: %v\n", err)
 		return 2
 	}
 
@@ -31,7 +31,7 @@ func feed(args []string, getenv func(string) string, stderr io.Writer) int {
 	defer stop()
 
 	if err = mockfeed.Run(ctx, cfg); err != nil {
-		fmt.Fprintf(stderr, "loadgen feed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "loadgen feed: %v\n", err)
 		return 1
 	}
 

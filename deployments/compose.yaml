@@ -38,7 +38,7 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "/app/alertd", "-healthcheck"]
+      test: ["CMD", "/app/alertd", "healthcheck"]
       interval: 2s
       timeout: 3s
       retries: 30

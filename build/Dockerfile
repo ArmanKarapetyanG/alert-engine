@@ -1,5 +1,5 @@
 # Builds on the host's own platform and cross-compiles Go for the target, so an
-# amd64 image comes out of an arm64 laptop without emulation (SPEC §15.3).
+# amd64 image comes out of an arm64 laptop without emulation.
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
 RUN mkdir /user && \
     printf 'alerts:x:10001:10001:alerts:/:\n' > /user/passwd && \
@@ -7,6 +7,7 @@ RUN mkdir /user && \
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY app ./app
 COPY cmd ./cmd
 COPY internal ./internal
 COPY migrations ./migrations
@@ -30,3 +31,4 @@ ENV CONFIG_PATH=/app/config/config.yaml HTTP_ADDRESS=:8080 DIAG_PORT=9203
 USER alerts
 EXPOSE 8080 9203
 ENTRYPOINT ["/app/alertd"]
+CMD ["serve"]

@@ -1,5 +1,4 @@
-// Command loadgen holds the load tooling of SPEC §14: a mock feed, a rule
-// seeder, a verifier and a run command. Only feed is implemented.
+// Command loadgen is the load tooling: a mock feed in the Twelve Data protocol.
 package main
 
 import (
@@ -8,12 +7,9 @@ import (
 	"os"
 )
 
-const usage = `usage: loadgen <feed|rules|verify|run> [flags]
+const usage = `usage: loadgen feed [flags]
 
-  feed    mock WebSocket feed in the Twelve Data protocol
-  rules   seed rules through the bulk API
-  verify  compare received alerts with an independent oracle
-  run     seed, flood, verify and print one summary line`
+  feed    mock WebSocket feed in the Twelve Data protocol`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Getenv, os.Stderr))
@@ -21,18 +17,15 @@ func main() {
 
 func run(args []string, getenv func(string) string, stderr io.Writer) int {
 	if len(args) < 1 {
-		fmt.Fprintln(stderr, usage)
+		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
 
 	switch args[0] {
 	case "feed":
 		return feed(args[1:], getenv, stderr)
-	case "rules", "verify", "run":
-		fmt.Fprintf(stderr, "loadgen %s: not implemented yet\n", args[0])
-		return 3
 	default:
-		fmt.Fprintln(stderr, usage)
+		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
 }

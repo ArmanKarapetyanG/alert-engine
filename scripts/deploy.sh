@@ -12,6 +12,9 @@ dir=${DEPLOY_DIR:-/opt/alert-engine}
 rollback=${1:-}
 
 if [[ -n $rollback ]]; then
+  # The tag reaches a remote shell command: only a plain image tag may pass.
+  [[ $rollback =~ ^[A-Za-z0-9._-]+$ ]] ||
+    { echo "invalid tag: use letters, digits, '.', '_' and '-'" >&2; exit 1; }
   tag=$rollback
   ssh "$host" "docker image inspect alert-engine:$tag >/dev/null" ||
     { echo "image alert-engine:$tag is not on $host" >&2; exit 1; }

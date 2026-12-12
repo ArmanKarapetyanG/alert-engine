@@ -77,13 +77,13 @@ func New(cfg Config) (*Feed, error) {
 		}
 		f.recorder = rec
 		if peak := cfg.Rate * cfg.Profile.Max(); peak > recordWarnRate {
-			fmt.Fprintf(f.log, "feed: warning: --record at a peak of %.0f ticks/s writes a line per tick and slows the pump; it is meant for rates up to %d\n", peak, recordWarnRate)
+			_, _ = fmt.Fprintf(f.log, "feed: warning: --record at a peak of %.0f ticks/s writes a line per tick and slows the pump; it is meant for rates up to %d\n", peak, recordWarnRate)
 		}
 	}
 
 	// The adapter of SPEC §5.4 subscribes to its whole set in one message: warn before it meets close 1009.
 	if size := subscribeAllSize(f.universe.names); size > cfg.MaxMessage {
-		fmt.Fprintf(f.log, "feed: note: a subscribe naming all %d symbols is %d bytes, above the %d-byte message limit, and gets close 1009; the live feed takes up to 1 MB: raise --max-message (up to %d), or use --firehose\n",
+		_, _ = fmt.Fprintf(f.log, "feed: note: a subscribe naming all %d symbols is %d bytes, above the %d-byte message limit, and gets close 1009; the live feed takes up to 1 MB: raise --max-message (up to %d), or use --firehose\n",
 			f.universe.size(), size, cfg.MaxMessage, MaxMessageLimit)
 	}
 
@@ -114,7 +114,7 @@ func Run(ctx context.Context, cfg Config) error {
 		_ = f.recorder.close()
 		return err
 	}
-	fmt.Fprintf(f.log, "feed: listening on %s: %s\n", listener.Addr(), f.describe())
+	_, _ = fmt.Fprintf(f.log, "feed: listening on %s: %s\n", listener.Addr(), f.describe())
 
 	if cfg.Duration > 0 {
 		var cancel context.CancelFunc
@@ -128,7 +128,7 @@ func Run(ctx context.Context, cfg Config) error {
 			err = errors.Join(err, fmt.Errorf("summary: %w", writeErr))
 		}
 	}
-	fmt.Fprintln(f.log, summary.Line())
+	_, _ = fmt.Fprintln(f.log, summary.Line())
 
 	return err
 }
