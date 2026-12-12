@@ -3,27 +3,117 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
   <title>Alert Engine</title>
   <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
-  <main>
-    <h1>Alert Engine</h1>
-    <p class="muted">
-      Rule-based alerts on a live market feed, in Go.
-    </p>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span class="brand-name">Alert Engine</span>
+      <span class="status" id="health" title="Engine health">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="health-text">connecting…</span>
+      </span>
+    </div>
+    <label class="user">
+      <span class="caption">Trader ID</span>
+      <input id="user" autocomplete="off" spellcheck="false" maxlength="128">
+    </label>
+  </header>
 
-    <section class="tiles" aria-label="Service">
-      <div class="tile">
-        <span class="label">version</span>
-        <span class="value" id="service-version">…</span>
-      </div>
-      <div class="tile">
-        <span class="label">health</span>
-        <span class="value" id="service-health">…</span>
-      </div>
-    </section>
+  <main class="layout">
+    <div class="col">
+      <section class="panel" aria-labelledby="new-rule-title">
+        <div class="panel-head">
+          <h2 id="new-rule-title">New rule</h2>
+          <div class="templates" id="templates" role="group" aria-label="Templates">
+            <span class="muted small">Start from</span>
+          </div>
+        </div>
+
+        <form id="rule-form" novalidate>
+          <div class="row">
+            <label class="field grow">
+              <span class="caption">Name</span>
+              <input id="rule-name" autocomplete="off" maxlength="200">
+            </label>
+          </div>
+
+          <div class="field" id="symbols-field">
+            <span class="caption" id="symbols-caption">Symbols</span>
+            <div class="chips-input" id="symbols-box">
+              <span id="symbol-chips" class="chips"></span>
+              <input id="symbol-input" aria-labelledby="symbols-caption" placeholder="Type a symbol, Enter to add" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="quick" id="quick-symbols" role="group" aria-label="Quick symbols"></div>
+          </div>
+
+          <div class="field">
+            <span class="caption">Condition</span>
+            <div id="builder" class="builder"></div>
+          </div>
+
+          <p class="summary" aria-live="polite">
+            <span id="summary-badge" class="badge"></span>
+            <span id="summary-text"></span>
+          </p>
+
+          <details class="preview">
+            <summary>Request JSON</summary>
+            <pre id="preview"></pre>
+          </details>
+
+          <div class="form-foot">
+            <p id="form-message" class="message" role="status"></p>
+            <button type="submit" class="primary" id="submit">Create rule</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="rules-title">
+        <div class="panel-head">
+          <h2 id="rules-title">Active rules <span class="count" id="rules-count"></span></h2>
+          <button type="button" class="ghost small" id="rules-refresh">Refresh</button>
+        </div>
+        <p id="rules-error" class="message error"></p>
+        <div id="rules" class="rules"></div>
+        <p id="rules-empty" class="empty">No rules yet. Pick a template above, adjust it and press Enter.</p>
+      </section>
+    </div>
+
+    <aside class="col alerts-col">
+      <section class="panel sticky" aria-labelledby="alerts-title">
+        <div class="panel-head">
+          <h2 id="alerts-title">Alerts <span class="count" id="alerts-count"></span></h2>
+          <span class="status small" id="feed-status"><span class="dot" aria-hidden="true"></span><span id="feed-text">connecting…</span></span>
+        </div>
+        <div id="alerts" class="alerts" aria-live="polite"></div>
+        <div id="alerts-empty" class="empty">
+          <p><strong>Nothing has fired yet.</strong></p>
+          <p>When a rule's condition becomes true, its alert appears here within a couple of seconds: the symbol, the moment it triggered and the values that made it fire. Each crossing fires once.</p>
+          <p>Create a rule on the left, for example the <em>Price crosses a level</em> template on a symbol that is trading now.</p>
+        </div>
+      </section>
+    </aside>
   </main>
-  <script src="app.js"></script>
+
+  <datalist id="indicator-names">
+    <option value="rsi"></option>
+    <option value="sma"></option>
+    <option value="ema"></option>
+    <option value="macd"></option>
+    <option value="bbands"></option>
+    <option value="roc"></option>
+  </datalist>
+  <datalist id="field-paths">
+    <option value="statistics.valuations_metrics.trailing_pe"></option>
+    <option value="statistics.valuations_metrics.forward_pe"></option>
+    <option value="statistics.valuations_metrics.price_to_book_mrq"></option>
+    <option value="earnings.earnings.0.surprise_prc"></option>
+    <option value="earnings.earnings.0.eps_actual"></option>
+  </datalist>
 </body>
 </html>

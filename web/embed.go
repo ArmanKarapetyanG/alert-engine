@@ -5,5 +5,5 @@ import "embed"
 
 // Files is served at the site root.
 //
-//go:embed index.html app.js style.css
+//go:embed index.html style.css app.js api.js alerts.js builder.js describe.js dom.js rules.js
 var Files embed.FS
