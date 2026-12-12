@@ -63,12 +63,26 @@ type State struct {
 	News    []NewsState
 }
 
+// Forgotten is stored state that no rule reads any more. It is deleted, not
+// kept: a later rule on the same symbol starts clean, also after a restart.
+type Forgotten struct {
+	Ticks  []string // live symbols without a stream rule: their last tick
+	News   []string // symbols without a news rule: their newest item
+	Series []Series // series without a reader: their candles
+}
+
+// Empty reports that nothing was forgotten.
+func (f Forgotten) Empty() bool {
+	return len(f.Ticks) == 0 && len(f.News) == 0 && len(f.Series) == 0
+}
+
 // Commit is what one event changed. It is stored in one transaction: an alert
 // and the state that produced it exist together or not at all.
 type Commit struct {
-	Alerts  []alert.Alert
-	Rules   []RuleState
-	Symbols []SymbolState
-	Candles []Candle // candles closed by this event
-	News    []NewsState
+	Alerts    []alert.Alert
+	Rules     []RuleState
+	Symbols   []SymbolState
+	Candles   []Candle // candles closed by this event
+	News      []NewsState
+	Forgotten Forgotten
 }

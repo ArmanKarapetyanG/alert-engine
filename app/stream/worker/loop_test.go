@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -18,10 +19,11 @@ import (
 )
 
 type memStore struct {
-	mu     sync.Mutex
-	fail   bool
-	alerts []alert.Alert
-	state  stream.State
+	mu        sync.Mutex
+	fail      bool
+	alerts    []alert.Alert
+	state     stream.State
+	forgotten stream.Forgotten // of the last commit
 }
 
 func (s *memStore) Load(context.Context) (stream.State, error) {
@@ -40,6 +42,7 @@ func (s *memStore) Save(_ context.Context, c stream.Commit) error {
 	s.alerts = append(s.alerts, c.Alerts...)
 	s.state.Rules = append(s.state.Rules, c.Rules...)
 	s.state.Symbols = append(s.state.Symbols, c.Symbols...)
+	s.forgotten = c.Forgotten
 	return nil
 }
 
@@ -102,6 +105,32 @@ func TestLoopSubmit(t *testing.T) {
 	<-stopped
 	if err := loop.Submit(context.Background(), ticks); !errors.Is(err, errStopped) {
 		t.Fatalf("submit after stop: %v, want %v", err, errStopped)
+	}
+}
+
+// What the engine forgets with a deleted rule reaches the store before the deletion is answered.
+func TestLoopRuleDeleted(t *testing.T) {
+	c, err := condition.Parse([]byte(`{"left": {"indicator": {"name": "sma", "interval": "1min", "time_period": 2}}, "op": "gt", "right": {"value": 0}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &memStore{}
+	loop := New(service.New(), store, ruleList{{ID: 1, UserID: "u", Symbols: []string{"EVAL:A"}, Condition: c}}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := loop.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = loop.Run(ctx) }()
+
+	err = loop.RuleDeleted(ctx, rule.Deleted{RuleID: 1})
+
+	store.mu.Lock()
+	got := store.forgotten
+	store.mu.Unlock()
+	want := stream.Forgotten{Series: []stream.Series{{Symbol: "EVAL:A", Interval: "1min"}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("RuleDeleted: error %v, the store was told to forget %+v, want %+v", err, got, want)
 	}
 }
 

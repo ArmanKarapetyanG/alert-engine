@@ -117,6 +117,15 @@ the rule is `active`, or neither. After `kill -9` the engine reloads this state,
 does not fire again, a crossing still has its previous tick, and a retry cannot insert a firing twice.
 Symbol states changed by feed ticks that changed no rule are flushed once a second.
 
+Stored state lives as long as a rule reads it. When a rule is deleted, `Engine.RemoveRule` returns what
+only that rule kept alive (`stream.Forgotten`): the candles of a series without a reader, the news mark
+of a symbol without a news rule, the last tick of a live symbol without a stream rule (the feed stops
+sending it, so that price is no longer "the previous tick"). The loop deletes those rows in the commit of
+the deletion, and `Engine.Restore` names the rows it did not apply, so a deletion whose event was lost in
+a crash is cleaned at the next start. A later rule on the same symbol therefore starts as on a new one,
+with or without a restart in between. An `EVAL:` symbol keeps its last tick: its ticks arrive whether or
+not a rule watches it, and the order check needs it.
+
 ## Daily rules and backtest (`app/daily`)
 
 - A rule is daily when it reads a `1day` indicator, a `field` or `news`; other rules run on the stream. Any

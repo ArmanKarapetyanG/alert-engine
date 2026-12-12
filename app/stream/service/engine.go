@@ -68,8 +68,10 @@ func New() *Engine {
 	}
 }
 
-// Restore replaces everything with the stored rules and state. States of unknown rules are ignored.
-func (e *Engine) Restore(rules []rule.Rule, state stream.State) {
+// Restore replaces everything with the stored rules and state. States of unknown
+// rules are ignored. Stored state that no rule reads any more is not applied
+// but returned: the caller deletes it, as after RemoveRule.
+func (e *Engine) Restore(rules []rule.Rule, state stream.State) (forgotten stream.Forgotten) {
 	*e = *New()
 	for i := range rules {
 		e.AddRule(&rules[i])
@@ -95,139 +97,44 @@ func (e *Engine) Restore(rules []rule.Rule, state stream.State) {
 	}
 
 	for _, n := range state.News {
-		if _, ok := e.symbols[n.Symbol]; ok {
+		if s, ok := e.symbols[n.Symbol]; ok && slices.ContainsFunc(s.daily, readsNews) {
 			e.news[n.Symbol] = n
+		} else {
+			forgotten.News = append(forgotten.News, n.Symbol)
 		}
 	}
 
 	for _, ss := range state.Symbols {
 		s, ok := e.symbols[ss.Symbol]
-		if !ok && market.IsEval(ss.Symbol) && len(e.symbols) < maxSymbols {
+		eval := market.IsEval(ss.Symbol)
+		if !ok && eval && len(e.symbols) < maxSymbols {
 			s = &symbol{}
 			e.symbols[ss.Symbol] = s
 		}
-		if s != nil {
+		switch {
+		case s != nil && (eval || len(s.watches) > 0):
 			s.hasTick, s.lastTime, s.lastPrice = true, ss.LastTime, ss.LastPrice
 			for _, sr := range s.series {
 				sr.start(ss.LastTime, ss.LastPrice)
 			}
+		case !eval:
+			forgotten.Ticks = append(forgotten.Ticks, ss.Symbol)
 		}
 	}
 
+	// state.Candles is grouped by series: one entry per series nothing reads.
 	for _, c := range state.Candles {
 		if sr, ok := e.series[c.Series]; ok {
 			sr.push(market.Candle{Time: c.Time, Close: c.Close})
+		} else if n := len(forgotten.Series); n == 0 || forgotten.Series[n-1] != c.Series {
+			forgotten.Series = append(forgotten.Series, c.Series)
 		}
 	}
 	for _, sr := range e.series {
 		sr.replay()
 	}
-}
 
-// AddRule watches a rule on each of its symbols: a stream rule on their ticks,
-// a daily rule on their daily steps. liveChanged says LiveSymbols changed.
-func (e *Engine) AddRule(r *rule.Rule) (liveChanged bool) {
-	if _, ok := e.rules[r.ID]; ok {
-		return false
-	}
-	e.rules[r.ID] = r
-
-	daily := r.Daily()
-	specs := r.Condition.Needs().Indicators
-	for _, name := range r.Symbols {
-		s, ok := e.symbols[name]
-		if !ok {
-			s = &symbol{}
-			e.symbols[name] = s
-		}
-		w := &watch{rule: r, symbol: name}
-		if daily {
-			s.daily = append(s.daily, w)
-			continue
-		}
-		if len(s.watches) == 0 && !market.IsEval(name) {
-			liveChanged = true
-		}
-		s.watches = append(s.watches, w)
-
-		for _, spec := range specs {
-			key := stream.Series{Symbol: name, Interval: spec.Interval}
-			sr, ok := e.series[key]
-			if !ok {
-				sr = newSeries(key)
-				if s.hasTick {
-					sr.start(s.lastTime, s.lastPrice)
-				}
-				e.series[key] = sr
-				s.series = append(s.series, sr)
-				if !market.IsEval(name) {
-					sr.warming = true
-					e.pending[key] = struct{}{}
-				}
-			}
-			sr.addSpec(spec)
-			w.series = append(w.series, sr)
-		}
-	}
-
-	return liveChanged
-}
-
-// RemoveRule stops watching a rule. A non-EVAL symbol without watches loses its state.
-func (e *Engine) RemoveRule(ruleID int64) (liveChanged bool) {
-	r, ok := e.rules[ruleID]
-	if !ok {
-		return false
-	}
-	delete(e.rules, ruleID)
-
-	var specs []condition.Indicator
-	if !r.Daily() {
-		specs = r.Condition.Needs().Indicators
-	}
-	for _, name := range r.Symbols {
-		s, ok := e.symbols[name]
-		if !ok {
-			continue
-		}
-		for _, spec := range specs {
-			key := stream.Series{Symbol: name, Interval: spec.Interval}
-			if sr, ok := e.series[key]; ok && !sr.removeSpec(spec) {
-				delete(e.series, key)
-				delete(e.pending, key)
-				s.series = slices.DeleteFunc(s.series, func(x *series) bool { return x == sr })
-			}
-		}
-		streamed := len(s.watches)
-		s.watches = slices.DeleteFunc(s.watches, func(w *watch) bool { return w.rule.ID == ruleID })
-		s.daily = slices.DeleteFunc(s.daily, func(w *watch) bool { return w.rule.ID == ruleID })
-		if market.IsEval(name) {
-			continue
-		}
-		if streamed > 0 && len(s.watches) == 0 {
-			liveChanged = true
-		}
-		if len(s.watches) == 0 && len(s.daily) == 0 {
-			delete(e.symbols, name)
-			delete(e.dirty, name)
-			delete(e.news, name)
-		}
-	}
-
-	return liveChanged
-}
-
-// LiveSymbols returns the sorted non-EVAL symbols that have at least one watch: what the feed subscribes to.
-func (e *Engine) LiveSymbols() []string {
-	live := make([]string, 0, len(e.symbols))
-	for name, s := range e.symbols {
-		if len(s.watches) > 0 && !market.IsEval(name) {
-			live = append(live, name)
-		}
-	}
-	slices.Sort(live)
-
-	return live
+	return forgotten
 }
 
 // Ticks is the one tick path, for the feed and for POST /eval/ticks alike. strict

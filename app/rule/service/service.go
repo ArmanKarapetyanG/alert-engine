@@ -167,7 +167,8 @@ func (s *Service) Delete(ctx context.Context, userID string, id int64) error {
 		return err
 	}
 
-	return s.deleted.Publish(ctx, rule.Deleted{RuleID: id})
+	// The row is gone: the engines must hear it even when the client has already hung up.
+	return s.deleted.Publish(context.WithoutCancel(ctx), rule.Deleted{RuleID: id})
 }
 
 func invalid(format string, args ...any) error {

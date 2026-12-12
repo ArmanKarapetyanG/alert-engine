@@ -115,6 +115,12 @@ tasks:
     desc: Restart production alertd
     cmds: ['{{.PROD}} restart alertd']
 
+  prod:kill9:
+    desc: 'kill -9 production alertd, then start it again: the restart check of the demo'
+    cmds:
+      - '{{.PROD}} kill -s SIGKILL alertd'
+      - '{{.PROD}} start alertd'
+
   prod:stats:
     desc: CPU and memory of the production containers
     cmds: ['ssh {{.HOST}} docker stats --no-stream']

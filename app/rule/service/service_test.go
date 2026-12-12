@@ -124,3 +124,29 @@ func TestCreate(t *testing.T) {
 		})
 	}
 }
+
+// A client that hangs up during DELETE must not leave the engines watching a rule that no longer exists.
+func TestDeleteAnnouncesAfterTheClientLeft(t *testing.T) {
+	deleted := &event.Topic[rule.Deleted]{}
+	var heard []int64
+	deleted.Subscribe(func(ctx context.Context, e rule.Deleted) error {
+		if err := ctx.Err(); err != nil {
+			return err // what an engine's inbox does with a cancelled context
+		}
+		heard = append(heard, e.RuleID)
+		return nil
+	})
+	s := New(&memoryStore{}, &event.Topic[rule.Created]{}, deleted)
+	r, err := s.Create(context.Background(), "u1", []byte(`{"symbols": ["EUR/USD"], "condition": {"left": {"price": {}}, "op": "gt", "right": {"value": 1}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err = s.Delete(gone, "u1", r.ID)
+
+	if err != nil || len(heard) != 1 || heard[0] != r.ID {
+		t.Fatalf("Delete() error = %v, engines heard %v, want rule %d announced", err, heard, r.ID)
+	}
+}

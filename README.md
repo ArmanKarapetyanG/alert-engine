@@ -190,6 +190,7 @@ task prod:init SITE=<domain or ip.sslip.io>   # once
 task deploy                                   # build, ship, restart, wait for the new version
 task rollback TAG=<tag>                       # previous image, already on the server
 task prod:logs | prod:ps | prod:restart | prod:psql | prod:stats
+task prod:kill9                               # kill -9 the engine, then start it: the restart check
 ```
 
 A fresh Ubuntu server is prepared in about two minutes with
@@ -255,3 +256,4 @@ decision, reason. The design itself is [docs/DESIGN.md](docs/DESIGN.md).
 - 14:05 Cached series are flat arrays and fundamentals stay raw JSON: 93 MB instead of 254 MB for 2 400 cached responses.
 - 14:20 The task changed (Slack 12:57, task repository 12:59 and 14:12). `/eval/ticks` is public: the bearer check and `EVAL_TOKEN` are removed, and the endpoint takes only `EVAL:` symbols, so nobody can forge the price of a live symbol. `output` picks a line of `macd` and `bbands` at any interval; an unknown one is a `400`, also for a `1day` indicator; the lines of an indicator the engine does not compute are left to the API.
 - 14:40 The organizers answered in Slack (14:28). For a WebSocket tick `triggered_at` is the moment the event arrived, because the feed's timestamp is only the minute of the price, and latency is measured from it; the timestamp still finds the candle, and an eval tick is triggered at its own timestamp. A rule that mixes stream indicators with daily data is now a `400` with a reason (the 13:50 decision is reversed): the organizers left it to us and count a silently wrong result against us, and such a rule could never fire. An event stamped with an older minute than the symbol's latest is ignored: the organizers call it a correction of a closed candle, and the engine does not rewrite closed candles.
+- 15:05 A review of the engine before the feature stop found no failing check and three reliability gaps, all closed. A `DELETE` whose client hung up could leave the engines watching the rule: the deletion is now announced with a context the client cannot cancel. The warm-up of live series spent interactive credits: it uses the background share, as the design says. A deleted rule left its stored state behind (the last tick of a live symbol, candles, the news mark), and a restart could hand it to a later rule on the same symbol: that state is now deleted in the commit of the deletion and at start-up.

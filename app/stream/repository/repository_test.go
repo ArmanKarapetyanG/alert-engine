@@ -131,4 +131,23 @@ func TestSaveIntegration(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM candles WHERE symbol = $1`, symbol+"-GONE").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("after Prune %d candles of a symbol no rule lists (error %v), want 0", left, err)
 	}
+
+	// What the engine forgot goes in the commit that says so; another series of the symbol stays.
+	other := stream.Candle{Series: stream.Series{Symbol: symbol, Interval: "5min"}, Time: at, Close: 2}
+	forget := stream.Commit{
+		Candles:   []stream.Candle{other},
+		Forgotten: stream.Forgotten{Ticks: []string{symbol}, News: []string{symbol}, Series: []stream.Series{series}},
+	}
+	if err := repo.Save(ctx, forget); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]int{
+		`SELECT count(*) FROM symbol_states WHERE symbol = $1`: 0,
+		`SELECT count(*) FROM news_states WHERE symbol = $1`:   0,
+		`SELECT count(*) FROM candles WHERE symbol = $1`:       1,
+	} {
+		if err := pool.QueryRow(ctx, query, symbol).Scan(&left); err != nil || left != want {
+			t.Fatalf("after forgetting, %s: %d rows (error %v), want %d", query, left, err, want)
+		}
+	}
 }

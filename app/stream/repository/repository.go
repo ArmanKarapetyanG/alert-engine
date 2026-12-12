@@ -39,6 +39,15 @@ const upsertNewsStatesSQL = `
 	SELECT * FROM unnest($1::text[], $2::text[], $3::timestamptz[])
 	ON CONFLICT (symbol) DO UPDATE SET last_id = EXCLUDED.last_id, last_time = EXCLUDED.last_time`
 
+const forgetTicksSQL = `DELETE FROM symbol_states WHERE symbol = ANY($1)`
+
+const forgetNewsSQL = `DELETE FROM news_states WHERE symbol = ANY($1)`
+
+const forgetCandlesSQL = `
+	DELETE FROM candles c
+	USING unnest($1::text[], $2::text[]) AS f(symbol, interval)
+	WHERE c.symbol = f.symbol AND c.interval = f.interval`
+
 // keepCandles is how many of the latest closed candles of a series are loaded
 // and kept: more than the longest indicator warm-up needs.
 const keepCandles = 500
@@ -91,6 +100,27 @@ func (r *Repository) save(ctx context.Context, c stream.Commit) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		if err := alertrepo.Insert(ctx, tx, c.Alerts); err != nil {
 			return err
+		}
+
+		if len(c.Forgotten.Ticks) > 0 {
+			if _, err := tx.Exec(ctx, forgetTicksSQL, c.Forgotten.Ticks); err != nil {
+				return fmt.Errorf("forget symbol states: %w", err)
+			}
+		}
+		if len(c.Forgotten.News) > 0 {
+			if _, err := tx.Exec(ctx, forgetNewsSQL, c.Forgotten.News); err != nil {
+				return fmt.Errorf("forget news states: %w", err)
+			}
+		}
+		if len(c.Forgotten.Series) > 0 {
+			symbols := make([]string, len(c.Forgotten.Series))
+			intervals := make([]string, len(c.Forgotten.Series))
+			for i, k := range c.Forgotten.Series {
+				symbols[i], intervals[i] = k.Symbol, k.Interval
+			}
+			if _, err := tx.Exec(ctx, forgetCandlesSQL, symbols, intervals); err != nil {
+				return fmt.Errorf("forget candles: %w", err)
+			}
 		}
 
 		if len(c.Rules) > 0 {

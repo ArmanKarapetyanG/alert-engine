@@ -224,10 +224,18 @@ func (l *Loop) reload(ctx context.Context) error {
 		return fmt.Errorf("load stream state: %w", err)
 	}
 
-	l.engine.Restore(rules, state)
+	forgotten := l.engine.Restore(rules, state)
 	l.warmQueue = l.warmQueue[:0] // Restore lists every live series as pending again
 	l.stale = false
 	l.publishSymbols()
+
+	// What a deleted rule left behind (its event was lost in a crash) goes now, so
+	// that a restart after a new rule on the same symbol cannot bring it back.
+	if !forgotten.Empty() {
+		if err := l.store.Save(ctx, stream.Commit{Forgotten: forgotten}); err != nil {
+			l.logger.Warn("stored state without a rule was not deleted", "error", err)
+		}
+	}
 
 	return nil
 }
@@ -270,13 +278,15 @@ func (l *Loop) RuleCreated(ctx context.Context, e rule.Created) error {
 	})
 }
 
-// RuleDeleted stops watching a rule; it subscribes to the rule.Deleted topic.
+// RuleDeleted stops watching a rule and deletes the stored state only it kept alive;
+// it subscribes to the rule.Deleted topic.
 func (l *Loop) RuleDeleted(ctx context.Context, e rule.Deleted) error {
 	return l.call(ctx, func(time.Time) (stream.Commit, bool, error) {
-		if l.engine.RemoveRule(e.RuleID) {
+		forgotten, liveChanged := l.engine.RemoveRule(e.RuleID)
+		if liveChanged {
 			l.publishSymbols()
 		}
-		return stream.Commit{}, false, nil
+		return stream.Commit{Forgotten: forgotten}, !forgotten.Empty(), nil
 	})
 }
 

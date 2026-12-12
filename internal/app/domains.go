@@ -62,7 +62,7 @@ func wireDomains(cfg *config.AppConfig, logger *slog.Logger, pool *pgxpool.Pool,
 	// Without a key nothing can be fetched: series warm up from ticks alone and daily rules wait.
 	var history streamworker.History
 	if key != "" {
-		history = marketData
+		history = marketData.Background()
 	}
 	ticks := make(chan market.Tick, feedQueue)
 	loop := streamworker.New(streamservice.New(), streamrepository.New(pool), rules, history, ticks, logger.With("component", "stream"))

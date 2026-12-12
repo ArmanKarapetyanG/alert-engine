@@ -47,7 +47,7 @@ func (e *Engine) Daily(step stream.DailyStep, now time.Time) stream.Commit {
 
 		var readers []*watch
 		for _, w := range s.daily {
-			if w.rule.Condition.Needs().News {
+			if readsNews(w) {
 				readers = append(readers, w)
 			}
 		}
