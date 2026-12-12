@@ -1,6 +1,6 @@
 # Short lint set: the default "standard" linters plus a few that catch real
-# bugs in network code. Kept small on purpose: on the hackathon day lint must
-# not cost time on style.
+# bugs in network code. Kept small on purpose: lint must not cost time on
+# style.
 version: "2"
 
 linters:

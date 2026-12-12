@@ -1,7 +1,9 @@
 # Production on the VPS, in /opt/alert-engine next to the Caddyfile and two
 # env files that never leave the server:
-#   .env       TAG=<image tag> and SITE_ADDRESS=<domain>; written by task deploy
-#   .env.prod  POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, later TD_API_KEY
+#   .env       TAG=<image tag> from task deploy and SITE_ADDRESS=<domain> from
+#              task prod:init
+#   .env.prod  the secrets: POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB,
+#              ADMIN_TOKEN, TD_API_KEY (template: .env.prod.example)
 # Images arrive by docker load (task deploy); there is no registry.
 name: alert-engine
 
