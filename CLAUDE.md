@@ -27,7 +27,7 @@ Judged on alerts that fire fast, once and correctly while the feed floods. Only 
 - Build: `task build` (bin/alertd, bin/loadgen) or `command go build ./...`.
 - Unit tests: `task test` = `command go test -race -count=1 ./...` (about 30 s, nearly all of it internal/loadgen/mockfeed: run it once at the end of a step); inner loop: `command go test -race -count=1 ./internal/<pkg>/...`; one test: `command go test -race -count=1 -run TestName ./internal/engine/`.
 - Integration: `task test:integration` starts local PostgreSQL in Docker (127.0.0.1:55435) and runs tests whose names contain `Integration`. Name new database tests `Test…Integration` and skip them without TEST_POSTGRES_URL, like internal/adapters/postgres/migrate_test.go.
-- Vet: `task vet`. Format: `gofmt -l .` prints nothing. golangci-lint runs only in CI (.golangci.yml); it is not installed here.
+- Vet: `task vet`. Format: `gofmt -l .` prints nothing. Lint: `task lint` runs golangci-lint with .golangci.yml at the version CI pins; the first run builds it into bin/.
 - Local stack: `task up` (PostgreSQL + alertd image from the working tree; http://127.0.0.1:8080, diag http://127.0.0.1:9203/ready, /metrics, /debug/pprof/), `task logs` (follows), `task down`, `task clean` (deletes local data). This alertd runs in Docker, where 127.0.0.1 is the container itself: it reaches the mock feed only at ws://host.docker.internal:9900 (B6). Test feeds with the dev loop below.
 - Dev loop without an image: `docker compose -f deployments/compose.yaml up -d --wait postgres`, then `command go run ./cmd/alertd` (config/local.yaml: PostgreSQL 127.0.0.1:55435, HTTP :8080, diag :9203).
 - Mock feed in the Twelve Data protocol on :9900: `task feed -- <flags>`. Flags: `command go run ./cmd/loadgen feed -h`. Counters: `curl -s http://127.0.0.1:9900/status`. It answers only names in its universe: `SIM/0001…` by default, which the ordinary rules API rejects (SPEC §14.2); `T/0001…` with `--prefix T/`; the recorded names with `--replay test/testdata/<file>.jsonl` (it loops). `--firehose` sends every symbol without a subscription.
@@ -80,7 +80,7 @@ Judged on alerts that fire fast, once and correctly while the feed floods. Only 
 
 ## Definition of done
 
-- `task vet` and `task test` green (a failing package of a running background session is named, not fixed); `task test:integration` too when SQL changed.
+- `task vet`, `task lint` and `task test` green (a failing package of a running background session is named, not fixed); `task test:integration` too when SQL changed.
 - An engine change has a table-test row for every SPEC row it implements (§7.3, §8.4; test IDs T1–T14 in §17), and the test was shown red once.
 - A decision (cutoff applied, discrepancy resolved, trade-off chosen) is one line in the README decision log when it is made (PLAN §2.1 rule 8): time, decision, reason. Create a `## Decision log` section if it is missing. Only append to it, with Edit; never rewrite README.md with Write: a background session edits the rest of it.
 - End the step with: files changed, commands run and their results, the red-then-green proof, what is left, a proposed commit subject.

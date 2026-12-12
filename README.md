@@ -49,6 +49,7 @@ Needs Docker and [Task](https://taskfile.dev).
 ```sh
 task up        # PostgreSQL + alertd on http://127.0.0.1:8080
 task test      # unit tests with the race detector
+task lint      # golangci-lint, the version and config CI uses
 task test:integration
 task down
 ```

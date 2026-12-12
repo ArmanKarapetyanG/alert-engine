@@ -55,4 +55,4 @@ jobs:
           go-version-file: go.mod
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.16.0
+          version: v2.16.0 # GOLANGCI_LINT_VERSION in Taskfile.yml: change both
