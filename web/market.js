@@ -21,10 +21,9 @@ export function createMarket({ box, text, onChange }) {
 
     const last = status.last_tick_at ? Date.parse(status.last_tick_at) : 0;
     const tick = last ? `last tick ${ago(last, now)}` : 'no tick yet';
-    const subscribed = `${status.subscribed} symbol${status.subscribed === 1 ? '' : 's'}`;
     if (status.connected) {
       box.dataset.state = 'ok';
-      text.textContent = `Feed live · ${subscribed} · ${tick}`;
+      text.textContent = `Feed live · ${tick}`;
     } else if (last) {
       box.dataset.state = 'wait';
       text.textContent = `Feed reconnecting · ${tick}`;
@@ -34,7 +33,7 @@ export function createMarket({ box, text, onChange }) {
     }
     box.title = rejected.size
       ? `Twelve Data rejected: ${[...rejected].join(', ')}. Stream rules on these symbols cannot fire.`
-      : 'Twelve Data WebSocket price feed: stream rules evaluate every tick it delivers';
+      : 'Twelve Data WebSocket price feed';
   }
 
   async function poll() {

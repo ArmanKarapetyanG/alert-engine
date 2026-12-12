@@ -52,7 +52,7 @@ function renderChips() {
     ...symbols.map((s) =>
       el('span', {
         className: `chip removable${stream && onFeed(s) && market.rejected(s) ? ' warn' : ''}`,
-        title: stream && onFeed(s) && market.rejected(s) ? `${s} is not on the live price feed: a stream rule cannot fire for it` : undefined,
+        title: stream && onFeed(s) && market.rejected(s) ? `${s} is not on the live price feed, so a stream rule cannot fire for it` : undefined,
       }, [
         s,
         el('button', { type: 'button', className: 'chip-x', 'aria-label': `Remove ${s}`, text: '×', onclick: () => setSymbols(symbols.filter((x) => x !== s)) }),

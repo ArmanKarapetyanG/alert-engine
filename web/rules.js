@@ -137,7 +137,7 @@ export function createRules({ list, empty, count, error, search, rejected, onUse
           text: 'Backtest',
           disabled: Boolean(intraday),
           title: intraday
-            ? `Cannot be backtested: ${intraday} runs on the live stream, and only 1day indicators run on daily candles`
+            ? `Cannot be backtested. ${intraday} runs on the live stream, and only 1day indicators run on daily candles`
             : 'Replay this rule on past daily candles',
           onclick: () => backtest(rule, card),
         }),
