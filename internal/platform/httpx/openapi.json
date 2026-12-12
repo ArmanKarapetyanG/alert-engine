@@ -208,7 +208,7 @@
       "Price": {"type": "object", "required": ["price"], "additionalProperties": false, "description": "Stream: the price of the latest tick. Daily rules and backtest: the close of the latest closed daily candle.", "properties": {"price": {"type": "object", "maxProperties": 0}}, "example": {"price": {}}},
       "Indicator": {
         "type": "object", "required": ["indicator"], "additionalProperties": false,
-        "description": "A Twelve Data indicator computed on closed candles of the interval. A 1day indicator makes the rule daily. Percentage change over a window is roc. On 1day: any name of the API's /technical_indicators list, another name is a 400. On the stream: sma, ema, rsi, macd, bbands, roc. A stream indicator cannot share a rule with a 1day indicator, a field or news: 400.",
+        "description": "A Twelve Data indicator computed on closed candles of the interval. A 1day indicator makes the rule daily. Percentage change over a window is roc. On 1day: any name of the API's /technical_indicators list, another name is a 400. On the stream: sma, ema, rsi, macd, bbands, roc, each period from 1 to 400 candles. A stream indicator cannot share a rule with a 1day indicator, a field or news: 400.",
         "properties": {"indicator": {
           "type": "object", "required": ["name", "interval"],
           "properties": {

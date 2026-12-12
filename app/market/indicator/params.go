@@ -32,15 +32,19 @@ func readParams(params url.Values, accepted ...string) *reader {
 	return r
 }
 
-// period reads a positive integer.
+// maxPeriod bounds the window of an indicator, and with it the memory of one:
+// a series is warmed up with 400 candles, so a longer window would stay empty.
+const maxPeriod = 400
+
+// period reads an integer from 1 to maxPeriod.
 func (r *reader) period(name string, def int) int {
 	raw := r.params.Get(name)
 	if raw == "" {
 		return def
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 {
-		r.fail("%s: must be a positive integer, got %q", name, raw)
+	if err != nil || n < 1 || n > maxPeriod {
+		r.fail("%s: must be an integer from 1 to %d, got %q", name, maxPeriod, raw)
 	}
 	return n
 }

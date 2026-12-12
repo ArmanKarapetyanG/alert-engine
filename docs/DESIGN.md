@@ -180,6 +180,7 @@ endpoints and the rule schema.
 | requests waiting in the event loop inbox | 1 024 | the sender waits |
 | symbols with state | 100 000 | `400` for a tick of a new symbol |
 | candles kept per series | 500, in memory and stored | the oldest is dropped |
+| period of a stream indicator | 400 candles, the history a series is warmed up with | `400` |
 | history fetches in flight | 8, 5 attempts each | the rest wait in a queue; after the last attempt the series warms up from ticks |
 | daily evaluations in flight | 8 | the other due symbols wait |
 | news items read per symbol | 10 | older items are not fetched |

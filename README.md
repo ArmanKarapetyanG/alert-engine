@@ -71,7 +71,8 @@ Operands: `{"value": 1.085}`, `{"price": {}}`, `{"indicator": {"name", "interval
   a name its `/technical_indicators` list does not have is a `400`.
 - Every other rule is a **stream rule**: it is evaluated on every tick of its symbols. Indicators on the
   stream (`1min` ... `4h`) are computed by the engine on candles it builds from the ticks: `sma`, `ema`,
-  `rsi`, `macd`, `bbands`, `roc`, with the API's parameter names and defaults.
+  `rsi`, `macd`, `bbands`, `roc`, with the API's parameter names and defaults. A period is 1 to 400
+  candles, the history a series is warmed up with; a longer one is a `400`.
 - An indicator with several lines picks one with `"output"`, at any interval: `macd` | `macd_signal` |
   `macd_hist`, `upper_band` | `middle_band` | `lower_band`. Without it the rule reads the first line
   (`macd`, `upper_band`); an unknown `output` is a `400` that lists the lines.
@@ -263,3 +264,4 @@ decision, reason. The design itself is [docs/DESIGN.md](docs/DESIGN.md).
 - 15:15 The public evals create a rule and backtest it at once, so the backtest asks for what the daily worker has just started to fetch. It shares that request when it is on the wire, but no longer waits with it when it is held back for the reserve: it sends its own, for one credit more.
 - 15:35 `detected_at` keeps the clock's full precision. It was cut to the millisecond while a WebSocket tick's arrival time was not, so on production an alert could show `detected_at` up to 1 ms before `triggered_at`.
 - 15:45 A `1day` indicator must be a name of the API's `/technical_indicators` list (112 names, taken from a real response): a typo used to be accepted and the rule then never fired. A request body of another JSON type is described without the decoder's Go type names.
+- 15:58 The period of a stream indicator is at most 400 candles, the history a series is warmed up with. It had no upper bound and its window was allocated at once: one rule on the public API could ask for gigabytes.
