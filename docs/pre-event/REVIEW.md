@@ -1,3 +1,5 @@
+> **Superseded.** Written before the task was published; it designs for a flood test that never came. The actual task is [../TASK.md](../TASK.md). Kept as history only: do not follow it.
+
 # Ревью SPEC.md и PLAN.md
 
 Дата: 2026-12-11. Семь независимых проверяющих, три контролёра. Опровергнутые и повторяющиеся находки убраны.

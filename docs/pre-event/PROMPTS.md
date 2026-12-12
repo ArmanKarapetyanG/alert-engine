@@ -1,3 +1,5 @@
+> **Superseded.** Written before the task was published; it designs for a flood test that never came. The actual task is [../TASK.md](../TASK.md). Kept as history only: do not follow it.
+
 # Заготовки запросов на субботу
 
 Запросы для Claude Code на 12.12.2026 по блокам A–F из PLAN п. 2.2. Правила для всех сессий — в `CLAUDE.md` в корне репозитория. Ссылки «§7.3» ведут в [SPEC.md](SPEC.md), ссылки «PLAN п. 2.3» — в [PLAN.md](PLAN.md). Время — Лимасол, в скобках — часы ноутбука (Москва, +1 ч, PLAN п. 0). Время организаторов — Dubai = Лимасол + 2 ч (12:12 Dubai = 10:12 Лимасол).

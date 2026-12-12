@@ -4,7 +4,7 @@ Real-time price alerts on a live market feed, in Go. Built for the Twelve Data
 backend hackathon (12 Dec 2026): alerts must fire fast, once, and correctly,
 and keep doing so under a flood.
 
-Design: [docs/SPEC.md](docs/SPEC.md). Day plan: [docs/PLAN.md](docs/PLAN.md).
+Design: [docs/pre-event/SPEC.md](docs/pre-event/SPEC.md). Day plan: [docs/pre-event/PLAN.md](docs/pre-event/PLAN.md).
 
 ## Status
 
@@ -32,11 +32,11 @@ such commit, and history after it is not rewritten.
 - Test tooling: `loadgen feed` (mock Twelve Data feed), the feed recorder and
   its analyzer (`scripts/record-feed.sh`, `scripts/feedstats.py`), the event
   stream restart check (`scripts/ssecheck`).
-- Documents: the design ([docs/SPEC.md](docs/SPEC.md)), written from the public
+- Documents: the design ([docs/pre-event/SPEC.md](docs/pre-event/SPEC.md)), written from the public
   announcement and a recording of the live feed; the day plan
-  ([docs/PLAN.md](docs/PLAN.md)); a review of both
-  ([docs/REVIEW.md](docs/REVIEW.md)); instructions and prompt templates for
-  the AI assistant ([CLAUDE.md](CLAUDE.md), [docs/PROMPTS.md](docs/PROMPTS.md)).
+  ([docs/pre-event/PLAN.md](docs/pre-event/PLAN.md)); a review of both
+  ([docs/pre-event/REVIEW.md](docs/pre-event/REVIEW.md)); instructions and prompt templates for
+  the AI assistant ([CLAUDE.md](CLAUDE.md), [docs/pre-event/PROMPTS.md](docs/pre-event/PROMPTS.md)).
 
 Written on the day: the feed adapter, the rule engine, rules and their API,
 alert storage and delivery, the product UI, the rule seeder and the verifier.

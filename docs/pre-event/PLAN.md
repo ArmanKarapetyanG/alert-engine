@@ -1,3 +1,5 @@
+> **Superseded.** Written before the task was published; it designs for a flood test that never came. The actual task is [../TASK.md](../TASK.md). Kept as history only: do not follow it.
+
 # Alert Engine — план подготовки и исполнения
 
 Хакатон Twelve Data, backend на Go, суббота 12.12.2026. Написан в четверг 10.12; пересмотрен по итогам ревью в пятницу 11.12 (полный список находок — [REVIEW.md](REVIEW.md)). Где старый текст расходится с блоками «Актуально на 11.12», действуют эти блоки.

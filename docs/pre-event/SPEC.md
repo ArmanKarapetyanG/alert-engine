@@ -1,3 +1,5 @@
+> **Superseded.** Written before the task was published; it designs for a flood test that never came. The actual task is [../TASK.md](../TASK.md). Kept as history only: do not follow it.
+
 # Alert Engine — техническая спецификация
 
 Хакатон Twelve Data «Backend hackathon: real-time alerts in Go», суббота 12.12.2026, соло, 7 часов.
