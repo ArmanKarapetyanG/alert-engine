@@ -44,6 +44,7 @@ export const api = {
     request('GET', `${user(id)}/rules/${encodeURIComponent(ruleID)}/backtest?days=${encodeURIComponent(days)}`),
   alerts: (id, since) => request('GET', `${user(id)}/alerts${since ? `?since=${encodeURIComponent(since)}` : ''}`),
   rulePath: (id) => `POST ${user(id)}/rules`,
+  feed: () => request('GET', '/api/feed'),
 };
 
 // health answers even when the engine is degraded (503 still carries the body).

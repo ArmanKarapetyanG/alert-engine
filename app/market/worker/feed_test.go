@@ -110,6 +110,7 @@ func (s *fakeFeed) drop() {
 }
 
 func TestFeed(t *testing.T) {
+	started := time.Now()
 	server := &fakeFeed{subscribes: make(chan []string, 16)}
 	httpServer := httptest.NewServer(server)
 	defer httpServer.Close()
@@ -150,6 +151,11 @@ func TestFeed(t *testing.T) {
 				if tick.Symbol != symbol {
 					continue
 				}
+				// The event's timestamp stays the tick's time; its moment is when it was read.
+				if tick.Arrived.Before(started) || tick.Arrived.After(time.Now()) {
+					t.Fatalf("tick arrived at %s, want between the start of the test and now", tick.Arrived)
+				}
+				tick.Arrived = time.Time{}
 				want := market.Tick{Symbol: symbol, Price: 1.5, Time: time.Date(2023, 11, 14, 22, 13, 20, 500_000_000, time.UTC)}
 				if tick != want {
 					t.Fatalf("tick %+v, want %+v", tick, want)

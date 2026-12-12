@@ -12,6 +12,7 @@ import (
 	alertservice "github.com/ArmanKarapetyanG/alert-engine/app/alert/service"
 	dailycontroller "github.com/ArmanKarapetyanG/alert-engine/app/daily/controller"
 	dailyservice "github.com/ArmanKarapetyanG/alert-engine/app/daily/service"
+	dailyworker "github.com/ArmanKarapetyanG/alert-engine/app/daily/worker"
 	"github.com/ArmanKarapetyanG/alert-engine/app/market"
 	marketcontroller "github.com/ArmanKarapetyanG/alert-engine/app/market/controller"
 	marketservice "github.com/ArmanKarapetyanG/alert-engine/app/market/service"
@@ -34,10 +35,11 @@ import (
 const feedQueue = 16384
 
 // wireDomains builds the domains of app/ and connects them by events: the rules
-// service publishes rule changes, the stream event loop subscribes, and the
-// feed follows the loop's live symbols. Daily data comes from the one Twelve
-// Data REST client. The returned workers start after postgres and before http,
-// so the first request already sees every rule.
+// service publishes rule changes, the stream and the daily event loops
+// subscribe, the feed follows the stream loop's live symbols, and the daily
+// loop hands its steps to the stream loop, the one owner of rule state. All
+// market data comes from the one Twelve Data REST client. The returned workers
+// start after postgres and before http, so the first request already sees every rule.
 func wireDomains(cfg *config.AppConfig, logger *slog.Logger, pool *pgxpool.Pool, engine *gin.Engine) ([]lifecycle.Component, error) {
 	key, err := cfg.TwelveData.Key()
 	if err != nil {
@@ -51,20 +53,35 @@ func wireDomains(cfg *config.AppConfig, logger *slog.Logger, pool *pgxpool.Pool,
 
 	alertcontroller.New(alertservice.New(alertrepository.New(pool)), logger.With("component", "alerts")).Register(engine)
 
-	ticks := make(chan market.Tick, feedQueue)
-	loop := streamworker.New(streamservice.New(), streamrepository.New(pool), rules, ticks, logger.With("component", "stream"))
-	created.Subscribe(loop.RuleCreated)
-	deleted.Subscribe(loop.RuleDeleted)
-	streamcontroller.New(loop, cfg.Eval.Token, logger.With("component", "stream")).Register(engine)
-
 	marketData := marketservice.New(marketservice.Config{
 		BaseURL:          cfg.TwelveData.RESTURL,
 		APIKey:           key,
 		CreditsPerMinute: cfg.TwelveData.CreditsPerMinute,
 	}, logger.With("component", "twelvedata"))
-	dailycontroller.New(dailyservice.New(marketData, ruleService), logger.With("component", "daily")).Register(engine)
 
+	// Without a key nothing can be fetched: series warm up from ticks alone and daily rules wait.
+	var history streamworker.History
+	if key != "" {
+		history = marketData
+	}
+	ticks := make(chan market.Tick, feedQueue)
+	loop := streamworker.New(streamservice.New(), streamrepository.New(pool), rules, history, ticks, logger.With("component", "stream"))
+	created.Subscribe(loop.RuleCreated)
+	deleted.Subscribe(loop.RuleDeleted)
+	streamcontroller.New(loop, logger.With("component", "stream")).Register(engine)
 	components := []lifecycle.Component{{Name: "stream", Start: loop.Start, Run: loop.Run}}
+
+	dailycontroller.New(dailyservice.New(marketData, ruleService), logger.With("component", "daily")).Register(engine)
+	if key == "" {
+		logger.Warn("daily rules are not evaluated: the Twelve Data key is not set")
+	} else {
+		// Subscribed after the stream loop: the engine watches a rule before its first daily step arrives.
+		daily := dailyworker.New(marketData.Background(), rules, loop.SubmitDaily, logger.With("component", "daily"))
+		created.Subscribe(daily.RuleCreated)
+		deleted.Subscribe(daily.RuleDeleted)
+		components = append(components, lifecycle.Component{Name: "daily", Start: daily.Start, Run: daily.Run})
+	}
+
 	if cfg.TwelveData.WSURL == "" {
 		logger.Warn("the feed is off: twelveData.wsURL is empty")
 		marketcontroller.New(nil).Register(engine)

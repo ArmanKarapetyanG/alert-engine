@@ -5,14 +5,39 @@ import (
 	"math"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
+	"time"
 )
 
-var (
-	namePattern = regexp.MustCompile(`^[a-z0-9_]+$`)
-	intervals   = []string{"1min", "5min", "15min", "30min", "1h", "2h", "4h", IntervalDaily}
-)
+var namePattern = regexp.MustCompile(`^[a-z0-9_]+$`)
+
+// intervals are the candle intervals a rule may name, shortest first: a new
+// interval is one line here, and the engine and the market client follow.
+var intervals = []struct {
+	name   string
+	length time.Duration
+}{
+	{"1min", time.Minute}, {"5min", 5 * time.Minute}, {"15min", 15 * time.Minute}, {"30min", 30 * time.Minute},
+	{"1h", time.Hour}, {"2h", 2 * time.Hour}, {"4h", 4 * time.Hour}, {IntervalDaily, 24 * time.Hour},
+}
+
+// IntervalLength returns how long a candle of a supported interval lasts.
+func IntervalLength(interval string) (time.Duration, bool) {
+	for _, i := range intervals {
+		if i.name == interval {
+			return i.length, true
+		}
+	}
+	return 0, false
+}
+
+func intervalNames() string {
+	names := make([]string, len(intervals))
+	for i, interval := range intervals {
+		names[i] = interval.name
+	}
+	return strings.Join(names, ", ")
+}
 
 // Param returns the value of one parameter in its canonical form.
 func (i Indicator) Param(name string) (string, bool) {
@@ -46,10 +71,11 @@ func parseIndicator(raw json.RawMessage, path string) (operand, error) {
 		return nil, pathError(path+".name", "is required: an indicator name in lower case letters, digits and underscores, for example \"rsi\"")
 	}
 	if _, ok := obj["interval"]; !ok {
-		return nil, pathError(path+".interval", "is required: use one of %s", strings.Join(intervals, ", "))
+		return nil, pathError(path+".interval", "is required: use one of %s", intervalNames())
 	}
-	if json.Unmarshal(obj["interval"], &spec.Interval) != nil || !slices.Contains(intervals, spec.Interval) {
-		return nil, pathError(path+".interval", "unsupported interval %s: use one of %s", obj["interval"], strings.Join(intervals, ", "))
+	notText := json.Unmarshal(obj["interval"], &spec.Interval) != nil
+	if _, ok := IntervalLength(spec.Interval); notText || !ok {
+		return nil, pathError(path+".interval", "unsupported interval %s: use one of %s", obj["interval"], intervalNames())
 	}
 
 	params := url.Values{}

@@ -47,8 +47,11 @@ one event at a time from its inbox: no locks, a total order of events, and one t
   and the fix: `condition.all[1].left: unknown operand "vibes": use one of field, indicator, price, value`.
 - Operands and operators are two registries (name → constructor, name → function). A new operand or
   operator is one file and one line in its registry; the tree, the engines and the API do not change.
-- An operand reads its value from `Values`: `Price()`, `Indicator(spec)`, `Field(path)`. The stream and the
-  daily path each implement `Values`; a new data source is one method there and one operand file.
+- An operand reads its value from `Values`: `Price()`, `Indicator(spec)`, `Field(path)`, `News()`. The
+  stream and the daily path each implement `Values`; a new data source is one method there and one operand
+  file (`news.go` is the example: the number of fresh news items of the step).
+- An indicator operand is a name, an interval and the API's parameters; `output` picks the line of an
+  indicator with several (`macd`, `bbands`), the first line without it, and an unknown one is a `400`.
 - A value that does not exist (no tick yet, an indicator still warming up, a `field` path that is absent)
   makes every comparison with it false.
 - `Holds(prev, cur)` evaluates one step. `prev` is the previous step of the same symbol (the previous tick,
@@ -73,13 +76,27 @@ request (`strict`), while a late tick from the feed is dropped.
    the tick) and `cur`, and evaluates only the rules of that symbol. Candles and indicators (level 4)
    update here, before the rules.
 
+**Candles and indicators (level 4).** A series exists per (symbol, interval) only while a rule needs it
+(`service/series.go`). A tick falls into the candle `time.Truncate(interval)`; the first tick of a later
+interval closes the candle with its last price, and the close advances the indicators of the series
+(`app/market/indicator`: `sma`, `ema`, `rsi`, `macd`, `bbands`, `roc`, incremental, the API's formulas and
+defaults). A rule reads the indicator after the closes of this tick as `cur` and the value before them as
+`prev`, so a crossing is seen on the tick that closes the candle. Closed candles are part of the `Commit`.
+A live series starts `warming`: the loop fetches its history from `/time_series` (at most 8 fetches in
+flight, 5 attempts 30 s apart), `Engine.Warm` replays it, and until then the rules that read the series
+are not evaluated, so a restart cannot turn "no value yet" into "false" and fire again. `EVAL:` series are
+never warmed: their history is their ticks, restored from the stored candles after a restart.
+
 `worker.Loop` is the event loop around it. Its inbox takes tick batches from the feed (up to 2 048 ticks
 that are already waiting become one batch), `/eval/ticks` requests, rule events and a flush timer. For each
 event it calls the engine, stores the `Commit` in one transaction and only then answers the sender, so
 `/eval/ticks` returns `200` after its alerts are readable. If storing fails, the loop reloads the engine
 from PostgreSQL instead of keeping memory ahead of the database.
 
-No clock is read for a rule decision: `triggered_at` is the tick time, `detected_at` the wall clock.
+No clock is read for a rule decision: `triggered_at` is the moment of the tick, `detected_at` the wall
+clock. The moment of an eval tick is its timestamp. The feed stamps a price only with the minute it belongs
+to, so the feed reader records when the event arrived (`Tick.Arrived`): that is its `triggered_at`, while
+the feed's timestamp keeps finding its candle.
 A tick without a state change costs no SQL and no log line.
 
 ## State and exactly once (PostgreSQL)
@@ -89,36 +106,51 @@ A tick without a state change costs no SQL and no log line.
   times it fired). Written only when it changes.
 - `alerts`: unique on `(rule_id, symbol, firing)`. Two ticks may share a timestamp, so the ordinal of the
   firing, not `triggered_at`, identifies it.
-- `symbol_states`: the last tick of a symbol (later its open candles and indicator state), the `prev` of the
-  next tick.
+- `symbol_states`: the last tick of a symbol, the `prev` of the next tick; after a restart it reopens the
+  current candle of the symbol's series.
+- `candles (symbol, interval, time)`: the closes of closed candles, the latest 500 per series; the
+  indicators are rebuilt from them after a restart. Pruned every 10 minutes.
+- `news_states (symbol)`: the newest news item already seen, so an item alerts once, also across restarts.
 
-A batch commits its alerts, rule states and symbol states in one transaction: either the alert exists and
+A batch commits its alerts, rule states, symbol states, candles and news marks in one transaction: either the alert exists and
 the rule is `active`, or neither. After `kill -9` the engine reloads this state, so a rule that had fired
 does not fire again, a crossing still has its previous tick, and a retry cannot insert a firing twice.
 Symbol states changed by feed ticks that changed no rule are flushed once a second.
 
 ## Daily rules and backtest (`app/daily`)
 
-- A rule is daily when it reads a `1day` indicator or a `field`; other rules run on the stream. Any rule
-  can be backtested.
+- A rule is daily when it reads a `1day` indicator, a `field` or `news`; other rules run on the stream. Any
+  rule can be backtested. A rule that reads both a stream indicator and daily data is refused with a `400`:
+  on a daily candle its stream indicator would have no value and the rule would silently never fire.
 - Backtest replays the same `condition.Holds` and `Fires` over closed daily candles: `price` is the close,
   `prev` is the previous candle, the days before the window set the starting state, alerts are reported
   for the last `days` candles. Today's open candle is dropped.
-- The daily evaluation is the same event loop shape: a closed daily candle is the event, the step is
-  evaluated with the same `Holds` and `Fires`, and the commit is one transaction like the tick path.
+- Live evaluation (`worker`): rule events and a rescan every minute mark symbols as due; 8 evaluators fetch
+  the candles, indicators, fields and news of a due symbol through the market client and hand one
+  `stream.DailyStep` to the stream loop (`Loop.SubmitDaily`). The stream loop stays the single owner of
+  rule state, so the step is evaluated with the same `Holds` and `Fires` and committed in the same kind
+  of transaction as a tick. `triggered_at` is the candle's date (the publication time for news). A rescan
+  costs credits only where a cached response has expired.
+- News (level 8): `/press_releases` of the symbol. The first read is the baseline, also when it is empty;
+  every item that appears later is one step with `news = 1`, so a rule fires once per item, and the mark of
+  the newest item seen is committed with the alerts. Earnings are `field` paths (`earnings.earnings.0...`).
 
 ## Twelve Data (`app/market`)
 
-- REST: one client. Every call takes a credit from a per-minute budget (610) before it is sent; when the
-  minute is spent, callers wait for the next minute; a `429` empties the budget for the current minute.
-  Responses are cached by request (daily data until the next day, fundamentals for a day) with a bounded
-  size, and identical concurrent requests share one call.
+- REST: one client. Every call takes a credit before it is sent from a sliding minute: never more than
+  the limit (610) in any 60 s, wherever the API starts its minutes; when it is spent, callers wait; after
+  a `429` nothing is sent until the next calendar minute. The background view of the client
+  (`Client.Background()`, used by the daily worker and the warm-ups) leaves a fifth of the budget to
+  interactive requests (backtests). Responses are cached by request (daily data until the exchange's next
+  midnight, fundamentals 12 h, news 5 min, "no such symbol" 1 h) in a bounded, compact cache, and
+  identical concurrent requests share one call.
 - WebSocket: one connection. It subscribes to the non-`EVAL:` symbols that have stream rules, reacts to
   the "live symbols changed" event, sends heartbeats, reconnects with backoff and resubscribes.
 
 ## HTTP API (`internal/platform/httpx`, controllers)
 
 Shapes are exactly those of TASK.md. Every error is `{"error": "<what to fix>"}`. Ids are opaque strings.
+`POST /eval/ticks` is public, as the task says, and therefore takes only `EVAL:` symbols.
 Times are RFC 3339 in UTC with millisecond (or microsecond) fractions. `GET /openapi.json` describes the
 endpoints and the rule schema.
 
@@ -136,7 +168,11 @@ endpoints and the rule schema.
 | ticks in one feed batch | 2 048 | the rest waits for the next batch |
 | requests waiting in the event loop inbox | 1 024 | the sender waits |
 | symbols with state | 100 000 | `400` for a tick of a new symbol |
-| REST cache | fixed number of entries | the least recently used entry is dropped |
+| candles kept per series | 500, in memory and stored | the oldest is dropped |
+| history fetches in flight | 8, 5 attempts each | the rest wait in a queue; after the last attempt the series warms up from ticks |
+| daily evaluations in flight | 8 | the other due symbols wait |
+| news items read per symbol | 10 | older items are not fetched |
+| REST cache | 20 000 entries | the least recently used entry is dropped |
 
 ## Skeleton conversion
 

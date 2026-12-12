@@ -52,6 +52,13 @@ func TestSaveIntegration(t *testing.T) {
 			{RuleID: deleted, Symbol: symbol, Active: true, Firing: 1},
 		},
 		Symbols: []stream.SymbolState{{Symbol: symbol, LastTime: at, LastPrice: 1.0852}},
+		Candles: []stream.Candle{{Series: stream.Series{Symbol: symbol + "-GONE", Interval: "1min"}, Time: at, Close: 1}},
+		News:    []stream.NewsState{{Symbol: symbol, LastID: "n-7", LastTime: at}},
+	}
+	series := stream.Series{Symbol: symbol, Interval: "1min"}
+	first := time.Date(2026, 12, 12, 7, 0, 0, 0, time.UTC)
+	for i := range keepCandles + 1 {
+		commit.Candles = append(commit.Candles, stream.Candle{Series: series, Time: first.Add(time.Duration(i) * time.Minute), Close: float64(i)})
 	}
 	repo := New(pool)
 	for i := range 2 {
@@ -67,8 +74,10 @@ func TestSaveIntegration(t *testing.T) {
 		{`SELECT count(*) FROM alerts WHERE user_id = $1`, 1},
 		{`SELECT count(*) FROM rule_states WHERE symbol = $1 AND rule_id = ANY($2)`, 1},
 		{`SELECT count(*) FROM symbol_states WHERE symbol = $1 AND last_time = $2`, 1},
+		{`SELECT count(*) FROM candles WHERE symbol = $1`, keepCandles + 1},
+		{`SELECT count(*) FROM news_states WHERE symbol = $1 AND last_id = 'n-7'`, 1},
 	}
-	args := [][]any{{user}, {symbol, []int64{kept, deleted}}, {symbol, at}}
+	args := [][]any{{user}, {symbol, []int64{kept, deleted}}, {symbol, at}, {symbol}, {symbol}}
 	for i, c := range counts {
 		var got int
 		if err := pool.QueryRow(ctx, c.query, args[i]...).Scan(&got); err != nil {
@@ -89,5 +98,37 @@ func TestSaveIntegration(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("Load did not return the symbol state of %s", symbol)
+	}
+	var loaded []stream.Candle
+	for _, c := range state.Candles {
+		if c.Series == series {
+			loaded = append(loaded, c)
+		}
+	}
+	if len(loaded) != keepCandles || !loaded[0].Time.Equal(first.Add(time.Minute)) || loaded[keepCandles-1].Close != keepCandles {
+		t.Fatalf("Load returned %d candles of %v, want the latest %d oldest first", len(loaded), series, keepCandles)
+	}
+	found = false
+	for _, n := range state.News {
+		found = found || (n.Symbol == symbol && n.LastID == "n-7" && n.LastTime.Equal(at))
+	}
+	if !found {
+		t.Fatalf("Load did not return the news state of %s", symbol)
+	}
+
+	if err := repo.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	var oldest time.Time
+	err = pool.QueryRow(ctx, `SELECT count(*), min(time) FROM candles WHERE symbol = $1`, symbol).Scan(&left, &oldest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left != keepCandles || !oldest.Equal(first.Add(time.Minute)) {
+		t.Fatalf("after Prune %d candles from %v, want %d from %v", left, oldest, keepCandles, first.Add(time.Minute))
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM candles WHERE symbol = $1`, symbol+"-GONE").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("after Prune %d candles of a symbol no rule lists (error %v), want 0", left, err)
 	}
 }

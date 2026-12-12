@@ -1,10 +1,14 @@
-// Package stream is the stream domain: rules evaluated on every tick of their symbol.
+// Package stream is the rule engine's domain: stream rules are evaluated on
+// every tick of their symbol, daily rules on every daily step, and both share
+// the firing state.
 package stream
 
 import (
 	"time"
 
 	"github.com/ArmanKarapetyanG/alert-engine/app/alert"
+	"github.com/ArmanKarapetyanG/alert-engine/app/market"
+	"github.com/ArmanKarapetyanG/alert-engine/app/rule/condition"
 )
 
 // RuleState is what firing remembers for one rule on one symbol.
@@ -22,16 +26,49 @@ type SymbolState struct {
 	LastPrice float64
 }
 
-// State is everything the tick path keeps between restarts.
+// Series names the candles of one symbol at one interval.
+type Series struct {
+	Symbol   string
+	Interval string // "1min" ... "4h"
+}
+
+// Candle is one closed candle of a series.
+type Candle struct {
+	Series
+	Time  time.Time // start of the interval
+	Close float64
+}
+
+// NewsState is the newest news item of a symbol its rules have already seen.
+type NewsState struct {
+	Symbol   string
+	LastID   string
+	LastTime time.Time
+}
+
+// DailyStep is the daily data of one symbol: one step of its daily rules.
+type DailyStep struct {
+	Symbol string
+	At     time.Time         // date of the latest closed daily candle, midnight UTC
+	Prev   condition.Values  // the candle before it; nil when there is none
+	Cur    condition.Values  // the latest closed candle; nil when the symbol's rules read only news
+	News   []market.NewsItem // the latest news of the symbol in any order; nil when no rule reads news
+}
+
+// State is everything the engine keeps between restarts.
 type State struct {
 	Rules   []RuleState
 	Symbols []SymbolState
+	Candles []Candle // the latest closed candles of every series, oldest first within a series
+	News    []NewsState
 }
 
 // Commit is what one event changed. It is stored in one transaction: an alert
-// and the rule state that produced it exist together or not at all.
+// and the state that produced it exist together or not at all.
 type Commit struct {
 	Alerts  []alert.Alert
 	Rules   []RuleState
 	Symbols []SymbolState
+	Candles []Candle // candles closed by this event
+	News    []NewsState
 }

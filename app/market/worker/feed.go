@@ -227,7 +227,8 @@ func (f *Feed) read(ctx context.Context, conn *websocket.Conn, delivered *atomic
 		}
 
 		ticksTotal.Inc()
-		f.lastTick.Store(time.Now().UnixNano())
+		tick.Arrived = time.Now().UTC()
+		f.lastTick.Store(tick.Arrived.UnixNano())
 		select {
 		case f.out <- tick: // a full out blocks the reader: that is the feed's bound
 		case <-ctx.Done():

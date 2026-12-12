@@ -17,6 +17,10 @@
         <span class="dot" aria-hidden="true"></span>
         <span id="health-text">connecting…</span>
       </span>
+      <span class="status" id="market">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="market-text">feed…</span>
+      </span>
     </div>
     <label class="user">
       <span class="caption">Trader ID</span>
@@ -76,6 +80,8 @@
       <section class="panel" aria-labelledby="rules-title">
         <div class="panel-head">
           <h2 id="rules-title">Active rules <span class="count" id="rules-count"></span></h2>
+          <span class="spacer"></span>
+          <input id="rules-search" class="search" type="search" placeholder="Filter by name or symbol" aria-label="Filter rules by name or symbol" autocomplete="off" spellcheck="false" hidden>
           <button type="button" class="ghost small" id="rules-refresh">Refresh</button>
         </div>
         <p id="rules-error" class="message error"></p>
@@ -88,8 +94,17 @@
       <section class="panel sticky" aria-labelledby="alerts-title">
         <div class="panel-head">
           <h2 id="alerts-title">Alerts <span class="count" id="alerts-count"></span></h2>
+          <span class="spacer"></span>
           <span class="status small" id="feed-status"><span class="dot" aria-hidden="true"></span><span id="feed-text">connecting…</span></span>
+          <button type="button" class="ghost small" id="notify" aria-pressed="false">Notify: off</button>
+          <button type="button" class="ghost small" id="alerts-clear" title="Clear this view; stored alerts stay in the engine">Clear</button>
         </div>
+        <div id="alerts-filter" class="filter-bar" hidden>
+          <span class="muted small">Only</span>
+          <strong id="alerts-filter-text" class="filter-name"></strong>
+          <button type="button" class="ghost small" id="alerts-all">Show all alerts</button>
+        </div>
+        <p id="alerts-cleared" class="empty" hidden>View cleared. New alerts appear here as they fire.</p>
         <div id="alerts" class="alerts" aria-live="polite"></div>
         <div id="alerts-empty" class="empty">
           <p><strong>Nothing has fired yet.</strong></p>

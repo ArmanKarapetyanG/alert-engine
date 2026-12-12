@@ -1,15 +1,17 @@
 // The rules list: what is active, how often it fired in this view, backtests
 // and a two-step delete. Cards are kept across reloads so an open backtest
-// stays on screen.
+// stays on screen. Clicking a card selects it to filter the alerts.
 import { api } from './api.js';
-import { ago, describe, formatValues, isDaily } from './describe.js';
+import { ago, describe, formatValues, intradayIndicator, isDaily, onFeed } from './describe.js';
 import { el, field } from './dom.js';
 
 const ARM_MS = 3000;
+const FILTER_FROM = 7;
 
-export function createRules({ list, empty, count, error, onUse }) {
+export function createRules({ list, empty, count, error, search, rejected, onUse, onSelect }) {
   let user = '';
   let cards = new Map();
+  let selected = 0;
   const stats = new Map();
 
   function badge(cond) {
@@ -21,8 +23,30 @@ export function createRules({ list, empty, count, error, onUse }) {
     });
   }
 
-  function chips(symbols) {
-    return el('span', { className: 'chips' }, symbols.map((s) => el('span', { className: 'chip', text: s })));
+  // paintFeed marks the symbols of a stream rule that the price feed rejected: such a rule can never fire there.
+  function paintFeed(card) {
+    const stream = !isDaily(card.rule.condition);
+    const dead = [];
+    for (const chip of card.chips.children) {
+      const bad = stream && onFeed(chip.textContent) && rejected(chip.textContent);
+      chip.classList.toggle('warn', bad);
+      chip.title = bad ? 'Twelve Data rejected this symbol on the price feed' : '';
+      if (bad) dead.push(chip.textContent);
+    }
+    card.warn.textContent = dead.length
+      ? `${dead.join(', ')}: not available on the live price feed, so this rule cannot fire for ${dead.length === 1 ? 'it' : 'them'}.`
+      : '';
+  }
+
+  function applySearch() {
+    const terms = search.value.trim().toUpperCase();
+    let shown = 0;
+    for (const card of cards.values()) {
+      const text = `${card.rule.name} ${(card.rule.symbols || []).join(' ')}`.toUpperCase();
+      card.root.hidden = terms !== '' && !text.includes(terms);
+      if (!card.root.hidden) shown += 1;
+    }
+    count.textContent = terms ? `${shown} of ${cards.size}` : cards.size ? String(cards.size) : '';
   }
 
   async function backtest(rule, card) {
@@ -80,24 +104,43 @@ export function createRules({ list, empty, count, error, onUse }) {
   }
 
   function createCard(rule) {
-    const card = {};
+    const card = { rule };
+    const intraday = intradayIndicator(rule.condition);
+    card.chips = el('span', { className: 'chips' }, (rule.symbols || []).map((s) => el('span', { className: 'chip', text: s })));
+    card.warn = el('p', { className: 'message warn' });
     card.meta = el('span', { className: 'meta num' });
     card.days = el('input', { type: 'number', min: '1', max: '365', value: '30', className: 'num w-days' });
     card.results = el('div', { className: 'results' });
     card.del = el('button', { type: 'button', className: 'danger small', text: 'Delete', onclick: () => remove(rule, card) });
-    card.root = el('article', { className: 'rule' }, [
+    card.root = el('article', {
+      className: 'rule',
+      title: 'Click to show only the alerts of this rule',
+      onclick: (e) => {
+        if (!e.target.closest('button, input, label, table')) onSelect(selected === rule.rule_id ? null : rule);
+      },
+    }, [
       el('div', { className: 'rule-head' }, [
         el('span', { className: 'rule-name', text: rule.name || `rule ${rule.rule_id}` }),
         badge(rule.condition),
         el('span', { className: 'spacer' }),
         el('span', { className: 'muted small num', text: `#${rule.rule_id}` }),
       ]),
-      el('div', { className: 'rule-body' }, [chips(rule.symbols || []), el('span', { className: 'cond', text: describe(rule.condition) })]),
+      el('div', { className: 'rule-body' }, [card.chips, el('span', { className: 'cond', text: describe(rule.condition) })]),
+      card.warn,
       el('div', { className: 'rule-foot' }, [
         card.meta,
         el('span', { className: 'spacer' }),
         field('Backtest days', card.days, true),
-        el('button', { type: 'button', className: 'ghost small', text: 'Backtest', onclick: () => backtest(rule, card) }),
+        el('button', {
+          type: 'button',
+          className: 'ghost small',
+          text: 'Backtest',
+          disabled: Boolean(intraday),
+          title: intraday
+            ? `Cannot be backtested: ${intraday} runs on the live stream, and only 1day indicators run on daily candles`
+            : 'Replay this rule on past daily candles',
+          onclick: () => backtest(rule, card),
+        }),
         el('button', { type: 'button', className: 'ghost small', text: 'Copy to builder', onclick: () => onUse(rule) }),
         card.del,
       ]),
@@ -110,7 +153,7 @@ export function createRules({ list, empty, count, error, onUse }) {
     const card = cards.get(id);
     if (!card) return;
     const s = stats.get(id);
-    card.meta.textContent = s ? `${s.count} alert${s.count === 1 ? '' : 's'} · last ${ago(s.last, now)}` : 'no alerts yet';
+    card.meta.textContent = s ? `${s.count} alert${s.count === 1 ? '' : 's'} · last ${ago(s.last, now)}` : 'no alerts in this session';
     card.root.classList.toggle('fired', Boolean(s));
   }
 
@@ -131,26 +174,42 @@ export function createRules({ list, empty, count, error, onUse }) {
     for (const rule of rules) next.set(rule.rule_id, cards.get(rule.rule_id) || createCard(rule));
     cards = next;
     list.replaceChildren(...[...next.values()].reverse().map((c) => c.root));
-    count.textContent = rules.length ? String(rules.length) : '';
     empty.hidden = rules.length > 0;
-    rules.forEach((r) => {
-      cards.get(r.rule_id).rule = r;
+    search.hidden = rules.length < FILTER_FROM;
+    if (search.hidden) search.value = '';
+    for (const r of rules) {
+      const card = cards.get(r.rule_id);
+      card.rule = r;
+      card.root.classList.toggle('selected', r.rule_id === selected);
+      paintFeed(card);
       paintMeta(r.rule_id, Date.now());
-    });
+    }
+    applySearch();
+    if (selected && !cards.has(selected)) onSelect(null);
   }
+
+  search.addEventListener('input', applySearch);
 
   return {
     load,
     switchUser(id) {
       user = id;
+      selected = 0;
       cards = new Map();
       stats.clear();
       list.replaceChildren();
       return load();
     },
-    name(id) {
+    rule(id) {
       const card = cards.get(id);
-      return card && card.rule ? card.rule.name : '';
+      return card ? card.rule : null;
+    },
+    select(id) {
+      selected = id;
+      for (const [cid, card] of cards) card.root.classList.toggle('selected', cid === id);
+    },
+    repaintFeed() {
+      for (const card of cards.values()) paintFeed(card);
     },
     noteAlert(alert, at) {
       const s = stats.get(alert.rule_id) || { count: 0, last: at };

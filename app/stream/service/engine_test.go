@@ -19,6 +19,12 @@ func tick(symbol string, price float64, ms int) market.Tick {
 	return market.Tick{Symbol: symbol, Price: price, Time: base.Add(time.Duration(ms) * time.Millisecond)}
 }
 
+// arrived makes t a feed tick that came ms after base.
+func arrived(t market.Tick, ms int) market.Tick {
+	t.Arrived = base.Add(time.Duration(ms) * time.Millisecond)
+	return t
+}
+
 // fired is an alert as "rule/symbol/firing@ms".
 func fired(ruleID int64, symbol string, firing int64, ms int) string {
 	return fmt.Sprintf("%d/%s/%d@%d", ruleID, symbol, firing, ms)
@@ -107,6 +113,13 @@ func TestEngineTicks(t *testing.T) {
 			batches: []batch{{strict: true, errAt: -1,
 				ticks: []market.Tick{tick("EVAL:A", 11, 0), tick("EVAL:A", 9, 0), tick("EVAL:A", 12, 0)},
 				want:  []string{fired(1, "EVAL:A", 1, 0), fired(1, "EVAL:A", 2, 0)}}},
+		},
+		{
+			name:  "a feed tick is triggered when it arrived, not at the minute the feed stamps it with",
+			rules: map[int64][2]string{1: {"EUR/USD", cross}},
+			batches: []batch{{errAt: -1,
+				ticks: []market.Tick{arrived(tick("EUR/USD", 1.0849, 0), 7300), arrived(tick("EUR/USD", 1.0852, 0), 41900)},
+				want:  []string{fired(1, "EUR/USD", 1, 41900)}}},
 		},
 		{
 			name:  "the feed skips late ticks and unwatched symbols",

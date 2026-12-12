@@ -3,7 +3,7 @@
 #   .env       TAG=<image tag> from task deploy and SITE_ADDRESS=<domain> from
 #              task prod:init
 #   .env.prod  the secrets: POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB,
-#              TD_API_KEY, EVAL_TOKEN (template: .env.prod.example)
+#              TD_API_KEY (template: .env.prod.example)
 # Images arrive by docker load (task deploy); there is no registry.
 name: alert-engine
 

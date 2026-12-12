@@ -1,6 +1,6 @@
-// Package service is the tick path: a state machine that turns ticks into
-// alerts and rule states. It does no I/O and reads no clock; the stream event
-// loop is its only caller, so it needs no locks.
+// Package service is the rule engine: a state machine that turns ticks and
+// daily steps into alerts and rule states. It does no I/O and reads no clock;
+// the stream event loop is its only caller, so it needs no locks.
 package service
 
 import (
@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ArmanKarapetyanG/alert-engine/app/alert"
 	"github.com/ArmanKarapetyanG/alert-engine/app/market"
 	"github.com/ArmanKarapetyanG/alert-engine/app/rule"
 	"github.com/ArmanKarapetyanG/alert-engine/app/rule/condition"
@@ -32,13 +31,16 @@ func (e *TickError) Error() string {
 type watch struct {
 	rule    *rule.Rule
 	symbol  string
+	series  []*series // the candles its indicators read; none for a daily rule
 	active  bool
 	firing  int64
 	changed bool // listed in the commit being built
 }
 
 type symbol struct {
-	watches   []*watch
+	watches   []*watch  // stream rules: evaluated on every tick
+	daily     []*watch  // daily rules: evaluated on every daily step
+	series    []*series // candles of the intervals its stream rules' indicators read
 	hasTick   bool
 	lastTime  time.Time
 	lastPrice float64
@@ -49,6 +51,9 @@ type Engine struct {
 	symbols map[string]*symbol
 	rules   map[int64]*rule.Rule
 	dirty   map[string]struct{}
+	news    map[string]stream.NewsState // the newest news item seen per symbol; only symbols with rules
+	series  map[stream.Series]*series   // one per (symbol, interval) a watched stream rule reads: bounded by the rules
+	pending map[stream.Series]struct{}  // live series not yet returned by Pending: a subset of series
 }
 
 // New returns an engine without rules or state.
@@ -57,6 +62,9 @@ func New() *Engine {
 		symbols: make(map[string]*symbol),
 		rules:   make(map[int64]*rule.Rule),
 		dirty:   make(map[string]struct{}),
+		news:    make(map[string]stream.NewsState),
+		series:  make(map[stream.Series]*series),
+		pending: make(map[stream.Series]struct{}),
 	}
 }
 
@@ -67,15 +75,28 @@ func (e *Engine) Restore(rules []rule.Rule, state stream.State) {
 		e.AddRule(&rules[i])
 	}
 
-	for _, rs := range state.Rules {
-		s, ok := e.symbols[rs.Symbol]
-		if !ok {
-			continue
-		}
+	type key struct {
+		ruleID int64
+		symbol string
+	}
+	watches := make(map[key]*watch)
+	for name, s := range e.symbols {
 		for _, w := range s.watches {
-			if w.rule.ID == rs.RuleID {
-				w.active, w.firing = rs.Active, rs.Firing
-			}
+			watches[key{w.rule.ID, name}] = w
+		}
+		for _, w := range s.daily {
+			watches[key{w.rule.ID, name}] = w
+		}
+	}
+	for _, rs := range state.Rules {
+		if w, ok := watches[key{rs.RuleID, rs.Symbol}]; ok {
+			w.active, w.firing = rs.Active, rs.Firing
+		}
+	}
+
+	for _, n := range state.News {
+		if _, ok := e.symbols[n.Symbol]; ok {
+			e.news[n.Symbol] = n
 		}
 	}
 
@@ -87,27 +108,66 @@ func (e *Engine) Restore(rules []rule.Rule, state stream.State) {
 		}
 		if s != nil {
 			s.hasTick, s.lastTime, s.lastPrice = true, ss.LastTime, ss.LastPrice
+			for _, sr := range s.series {
+				sr.start(ss.LastTime, ss.LastPrice)
+			}
 		}
+	}
+
+	for _, c := range state.Candles {
+		if sr, ok := e.series[c.Series]; ok {
+			sr.push(market.Candle{Time: c.Time, Close: c.Close})
+		}
+	}
+	for _, sr := range e.series {
+		sr.replay()
 	}
 }
 
-// AddRule watches a stream rule on each of its symbols. liveChanged says LiveSymbols changed.
+// AddRule watches a rule on each of its symbols: a stream rule on their ticks,
+// a daily rule on their daily steps. liveChanged says LiveSymbols changed.
 func (e *Engine) AddRule(r *rule.Rule) (liveChanged bool) {
-	if _, ok := e.rules[r.ID]; ok || r.Daily() {
+	if _, ok := e.rules[r.ID]; ok {
 		return false
 	}
 	e.rules[r.ID] = r
 
+	daily := r.Daily()
+	specs := r.Condition.Needs().Indicators
 	for _, name := range r.Symbols {
 		s, ok := e.symbols[name]
 		if !ok {
 			s = &symbol{}
 			e.symbols[name] = s
 		}
+		w := &watch{rule: r, symbol: name}
+		if daily {
+			s.daily = append(s.daily, w)
+			continue
+		}
 		if len(s.watches) == 0 && !market.IsEval(name) {
 			liveChanged = true
 		}
-		s.watches = append(s.watches, &watch{rule: r, symbol: name})
+		s.watches = append(s.watches, w)
+
+		for _, spec := range specs {
+			key := stream.Series{Symbol: name, Interval: spec.Interval}
+			sr, ok := e.series[key]
+			if !ok {
+				sr = newSeries(key)
+				if s.hasTick {
+					sr.start(s.lastTime, s.lastPrice)
+				}
+				e.series[key] = sr
+				s.series = append(s.series, sr)
+				if !market.IsEval(name) {
+					sr.warming = true
+					e.pending[key] = struct{}{}
+				}
+			}
+			sr.addSpec(spec)
+			w.series = append(w.series, sr)
+		}
 	}
 
 	return liveChanged
@@ -121,16 +181,36 @@ func (e *Engine) RemoveRule(ruleID int64) (liveChanged bool) {
 	}
 	delete(e.rules, ruleID)
 
+	var specs []condition.Indicator
+	if !r.Daily() {
+		specs = r.Condition.Needs().Indicators
+	}
 	for _, name := range r.Symbols {
 		s, ok := e.symbols[name]
 		if !ok {
 			continue
 		}
+		for _, spec := range specs {
+			key := stream.Series{Symbol: name, Interval: spec.Interval}
+			if sr, ok := e.series[key]; ok && !sr.removeSpec(spec) {
+				delete(e.series, key)
+				delete(e.pending, key)
+				s.series = slices.DeleteFunc(s.series, func(x *series) bool { return x == sr })
+			}
+		}
+		streamed := len(s.watches)
 		s.watches = slices.DeleteFunc(s.watches, func(w *watch) bool { return w.rule.ID == ruleID })
-		if len(s.watches) == 0 && !market.IsEval(name) {
+		s.daily = slices.DeleteFunc(s.daily, func(w *watch) bool { return w.rule.ID == ruleID })
+		if market.IsEval(name) {
+			continue
+		}
+		if streamed > 0 && len(s.watches) == 0 {
+			liveChanged = true
+		}
+		if len(s.watches) == 0 && len(s.daily) == 0 {
 			delete(e.symbols, name)
 			delete(e.dirty, name)
-			liveChanged = true
+			delete(e.news, name)
 		}
 	}
 
@@ -178,8 +258,7 @@ func (e *Engine) Ticks(ticks []market.Tick, strict bool, now time.Time) (stream.
 		}
 	}
 
-	var commit stream.Commit
-	var changed []*watch
+	b := builder{now: now}
 	for _, t := range ticks {
 		s, ok := e.symbols[t.Symbol]
 		if !ok && strict {
@@ -192,42 +271,21 @@ func (e *Engine) Ticks(ticks []market.Tick, strict bool, now time.Time) (stream.
 
 		var prev condition.Values
 		if s.hasTick {
-			prev = values{price: s.lastPrice}
+			prev = values{price: s.lastPrice, series: s.series, prev: true}
 		}
-		cur := values{price: t.Price}
-		for _, w := range s.watches {
-			holds := w.rule.Condition.Holds(prev, cur)
-			if condition.Fires(w.active, holds) {
-				w.firing++
-				commit.Alerts = append(commit.Alerts, alert.Alert{
-					UserID:      w.rule.UserID,
-					RuleID:      w.rule.ID,
-					Symbol:      t.Symbol,
-					Firing:      w.firing,
-					TriggeredAt: t.Time,
-					DetectedAt:  now,
-					Values:      w.rule.Condition.Observe(cur),
-				})
-			}
-			if holds != w.active {
-				w.active = holds
-				if !w.changed {
-					w.changed = true
-					changed = append(changed, w)
-				}
+		for _, sr := range s.series {
+			if c, closed := sr.observe(t.Time, t.Price); closed {
+				b.commit.Candles = append(b.commit.Candles, stream.Candle{Series: sr.key, Time: c.Time, Close: c.Close})
 			}
 		}
+		cur := values{price: t.Price, series: s.series}
+		b.step(s.watches, t.Moment(), prev, cur)
 
 		s.hasTick, s.lastTime, s.lastPrice = true, t.Time, t.Price
 		e.dirty[t.Symbol] = struct{}{}
 	}
 
-	for _, w := range changed {
-		w.changed = false
-		commit.Rules = append(commit.Rules, stream.RuleState{RuleID: w.rule.ID, Symbol: w.symbol, Active: w.active, Firing: w.firing})
-	}
-
-	return commit, nil
+	return b.finish(), nil
 }
 
 // Flush returns the states of the symbols changed since the last Flush.

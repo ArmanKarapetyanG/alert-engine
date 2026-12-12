@@ -13,7 +13,7 @@ type Rule struct {
 }
 
 // Daily reports whether the rule runs on daily data instead of the stream:
-// it reads a 1day indicator or a fundamentals field.
+// it reads a 1day indicator, a fundamentals field or news.
 func (r *Rule) Daily() bool {
 	needs := r.Condition.Needs()
 	for _, indicator := range needs.Indicators {
@@ -22,5 +22,5 @@ func (r *Rule) Daily() bool {
 		}
 	}
 
-	return len(needs.Fields) > 0
+	return len(needs.Fields) > 0 || needs.News
 }

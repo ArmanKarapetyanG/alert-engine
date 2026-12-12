@@ -13,6 +13,7 @@ type step map[string]float64
 func (s step) Price() (float64, bool)                { v, ok := s["price"]; return v, ok }
 func (s step) Indicator(i Indicator) (float64, bool) { v, ok := s[i.String()]; return v, ok }
 func (s step) Field(path string) (float64, bool)     { v, ok := s[path]; return v, ok }
+func (s step) News() (float64, bool)                 { v, ok := s["news"]; return v, ok }
 
 const taskExample = `{"all": [
   {"left": {"price": {}}, "op": "crosses_above", "right": {"value": 1.085}},
@@ -28,7 +29,7 @@ func TestParse(t *testing.T) {
 		{"V02 operator between", `{"left": {"price": {}}, "op": "between", "right": {"value": 1}}`,
 			`condition.op: unknown operator "between": use one of crosses_above, crosses_below, gt, gte, lt, lte`},
 		{"V03 operand vibes", `{"left": {"vibes": {}}, "op": "gt", "right": {"value": 1}}`,
-			`condition.left: unknown operand "vibes": use one of field, indicator, price, value`},
+			`condition.left: unknown operand "vibes": use one of field, indicator, news, price, value`},
 		{"V04 missing right", `{"left": {"price": {}}, "op": "gt"}`, `condition: "right" is missing`},
 		{"V06 malformed JSON", `{"left": `, `condition: invalid JSON`},
 		{"nested path", `{"any": [{"left": {"price": {}}, "op": "gt", "right": {"value": 1}}, {"all": [{"left": {"price": {}}, "op": "gt", "right": {"value": "1"}}]}]}`,
@@ -45,6 +46,8 @@ func TestParse(t *testing.T) {
 		{"V08 crosses_above", `{"left": {"price": {}}, "op": "crosses_above", "right": {"value": 1.085}}`, ""},
 		{"TASK.md example", taskExample, ""},
 		{"field", `{"left": {"field": "earnings.earnings.0.surprise_prc"}, "op": "gt", "right": {"value": 0}}`, ""},
+		{"news", `{"left": {"news": {}}, "op": "gt", "right": {"value": 0}}`, ""},
+		{"news with a body", `{"left": {"news": {"limit": 1}}, "op": "gt", "right": {"value": 0}}`, `condition.left.news: must be an empty object`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

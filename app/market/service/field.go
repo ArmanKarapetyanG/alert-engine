@@ -27,13 +27,13 @@ func (c *Client) Field(ctx context.Context, symbol, path string) (float64, bool,
 		return 0, false, nil
 	}
 
-	doc, err := c.get(ctx, "fundamentals", "/"+endpoint, url.Values{"symbol": {symbol}},
+	// The response is cached as text and decoded per lookup: decoded, it takes several times the memory.
+	raw, err := c.get(ctx, "fundamentals", "/"+endpoint, url.Values{"symbol": {symbol}},
 		func(body []byte) (any, time.Time, error) {
-			var doc any
-			if err := json.Unmarshal(body, &doc); err != nil {
-				return nil, time.Time{}, fmt.Errorf("twelve data: decode /%s: %w", endpoint, err)
+			if !json.Valid(body) {
+				return nil, time.Time{}, fmt.Errorf("twelve data: decode /%s: the response is not JSON", endpoint)
 			}
-			return doc, c.now().Add(fundamentalsTTL), nil
+			return json.RawMessage(body), c.now().Add(fundamentalsTTL), nil
 		})
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.NotFound() {
@@ -43,6 +43,10 @@ func (c *Client) Field(ctx context.Context, symbol, path string) (float64, bool,
 		return 0, false, err
 	}
 
+	var doc any
+	if err := json.Unmarshal(raw.(json.RawMessage), &doc); err != nil {
+		return 0, false, fmt.Errorf("twelve data: decode /%s: %w", endpoint, err)
+	}
 	v, ok := resolve(doc, endpoint, segments[1:])
 	return v, ok, nil
 }

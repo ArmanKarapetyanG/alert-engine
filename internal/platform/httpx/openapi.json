@@ -108,8 +108,7 @@
       "post": {
         "operationId": "evalTicks",
         "summary": "Feed reference ticks through the same path as the WebSocket feed",
-        "description": "All or nothing: on 400 no tick of the request is applied. 200 is answered only after every tick was checked against the rules and its alerts are stored, so GET /alerts sees them at once. Ticks of one symbol must come in timestamp order. Body at most 16 MiB, at most 100000 ticks; at most 100000 symbols with state in the engine.",
-        "security": [{"bearer": []}],
+        "description": "Public, no authentication; only symbols that start with EVAL: are accepted, a live symbol gets its ticks from the feed alone. All or nothing: on 400 no tick of the request is applied. 200 is answered only after every tick was checked against the rules and its alerts are stored, so GET /alerts sees them at once. Ticks of one symbol must come in timestamp order. Body at most 16 MiB, at most 100000 ticks; at most 100000 symbols with state in the engine.",
         "requestBody": {
           "required": true,
           "content": {"application/json": {
@@ -127,9 +126,9 @@
           "400": {"description": "Nothing applied", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}, "examples": {
             "order": {"value": {"error": "ticks[3]: EVAL:A timestamp 2026-12-12T15:00:00.100Z is before the previous tick 2026-12-12T15:00:00.480Z"}},
             "price": {"value": {"error": "ticks[0].price is required: a JSON number such as 1.0849"}},
+            "symbol": {"value": {"error": "ticks[0].symbol \"EUR/USD\" must start with \"EVAL:\": a live symbol gets its ticks only from the feed"}},
             "timestamp": {"value": {"error": "ticks[0].timestamp is required: an RFC 3339 string such as \"2026-12-12T15:00:00.120Z\""}}
           }}}},
-          "401": {"description": "Missing or wrong bearer token", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}, "example": {"error": "send the header \"Authorization: Bearer TOKEN\" with the eval token you were given"}}}},
           "500": {"$ref": "#/components/responses/Internal"}
         }
       }
@@ -156,9 +155,6 @@
     }
   },
   "components": {
-    "securitySchemes": {
-      "bearer": {"type": "http", "scheme": "bearer", "description": "The eval token given by the organizers."}
-    },
     "parameters": {
       "UserID": {"name": "user_id", "in": "path", "required": true, "description": "Any string up to 128 bytes.", "schema": {"type": "string", "maxLength": 128}},
       "RuleID": {"name": "rule_id", "in": "path", "required": true, "description": "The rule_id returned by createRule.", "schema": {"type": "string"}}
@@ -205,23 +201,31 @@
       },
       "Operand": {"oneOf": [
         {"$ref": "#/components/schemas/Value"}, {"$ref": "#/components/schemas/Price"},
-        {"$ref": "#/components/schemas/Indicator"}, {"$ref": "#/components/schemas/Field"}
+        {"$ref": "#/components/schemas/Indicator"}, {"$ref": "#/components/schemas/Field"},
+        {"$ref": "#/components/schemas/News"}
       ]},
       "Value": {"type": "object", "required": ["value"], "additionalProperties": false, "description": "A constant.", "properties": {"value": {"type": "number"}}, "example": {"value": 1.085}},
       "Price": {"type": "object", "required": ["price"], "additionalProperties": false, "description": "Stream: the price of the latest tick. Daily rules and backtest: the close of the latest closed daily candle.", "properties": {"price": {"type": "object", "maxProperties": 0}}, "example": {"price": {}}},
       "Indicator": {
         "type": "object", "required": ["indicator"], "additionalProperties": false,
-        "description": "A Twelve Data indicator computed on closed candles of the interval. A 1day indicator makes the rule daily. Percentage change over a window is roc. On the stream: sma, ema, rsi, macd, bbands, roc.",
+        "description": "A Twelve Data indicator computed on closed candles of the interval. A 1day indicator makes the rule daily. Percentage change over a window is roc. On the stream: sma, ema, rsi, macd, bbands, roc. A stream indicator cannot share a rule with a 1day indicator, a field or news: 400.",
         "properties": {"indicator": {
           "type": "object", "required": ["name", "interval"],
           "properties": {
             "name": {"type": "string", "pattern": "^[a-z0-9_]+$", "examples": ["rsi", "sma", "ema", "macd", "bbands", "roc"]},
             "interval": {"type": "string", "enum": ["1min", "5min", "15min", "30min", "1h", "2h", "4h", "1day"]},
-            "time_period": {"type": "integer", "minimum": 1}
+            "time_period": {"type": "integer", "minimum": 1},
+            "output": {"type": "string", "description": "The line of an indicator with several: its key in `values` of the API response. macd: macd, macd_signal, macd_hist; bbands: upper_band, middle_band, lower_band. Without it the first line: macd, upper_band. An unknown output is a 400.", "examples": ["macd_signal", "lower_band"]}
           },
           "additionalProperties": {"type": ["number", "string"], "description": "Further API parameters of the indicator; names use lower case letters, digits and underscores."}
         }},
         "example": {"indicator": {"name": "rsi", "interval": "5min", "time_period": 14}}
+      },
+      "News": {
+        "type": "object", "required": ["news"], "additionalProperties": false,
+        "description": "Fresh news of the symbol (its press releases): 1 at the step of an item published after the symbol's news was first read, no value at every other step. Makes the rule daily. Compared with gt 0 the rule fires once per item.",
+        "properties": {"news": {"type": "object", "additionalProperties": false}},
+        "example": {"news": {}}
       },
       "Field": {
         "type": "object", "required": ["field"], "additionalProperties": false,

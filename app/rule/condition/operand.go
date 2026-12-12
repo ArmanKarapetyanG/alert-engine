@@ -23,6 +23,7 @@ var operandParsers = map[string]func(raw json.RawMessage, path string) (operand,
 	"price":     parsePrice,
 	"indicator": parseIndicator,
 	"field":     parseField,
+	"news":      parseNews,
 }
 
 func parseOperand(raw json.RawMessage, path string) (operand, error) {

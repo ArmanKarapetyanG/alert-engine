@@ -20,6 +20,7 @@ func TestBudget(t *testing.T) {
 	type step struct {
 		at       time.Duration // after start
 		exhaust  bool          // a 429 arrives instead of a reservation
+		bg       bool          // a background request
 		wantWait time.Duration
 	}
 	tests := []struct {
@@ -41,6 +42,21 @@ func TestBudget(t *testing.T) {
 			{at: 2 * time.Second, wantWait: 28250 * time.Millisecond},
 			{at: 35 * time.Second},
 		}},
+		{"background requests leave a fifth of the credits to interactive ones", 5, []step{
+			{at: 0, bg: true}, {at: time.Second, bg: true}, {at: 2 * time.Second, bg: true}, {at: 3 * time.Second, bg: true},
+			{at: 4 * time.Second, bg: true, wantWait: 56250 * time.Millisecond},
+			{at: 5 * time.Second},
+			{at: 6 * time.Second, wantWait: 54250 * time.Millisecond},
+		}},
+		{"a background request waits only for the reserve to be free again", 5, []step{
+			{at: 0}, {at: time.Second}, {at: 2 * time.Second}, {at: 3 * time.Second},
+			{at: 10 * time.Second, bg: true, wantWait: 50250 * time.Millisecond},
+			{at: 61250 * time.Millisecond, bg: true},
+		}},
+		{"below five credits there is no reserve", 4, []step{
+			{at: 0, bg: true}, {at: time.Second, bg: true}, {at: 2 * time.Second, bg: true}, {at: 3 * time.Second, bg: true},
+			{at: 4 * time.Second, bg: true, wantWait: 56250 * time.Millisecond},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -51,7 +67,7 @@ func TestBudget(t *testing.T) {
 					b.exhaust()
 					continue
 				}
-				if got := b.reserve(); got != s.wantWait {
+				if got := b.spend(s.bg); got != s.wantWait {
 					t.Errorf("step %d at +%v: wait %v, want %v", i, s.at, got, s.wantWait)
 				}
 			}

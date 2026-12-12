@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,7 @@ const (
 	inboxSize     = 1024
 	maxBatch      = 2048
 	flushInterval = time.Second
+	pruneInterval = 10 * time.Minute
 )
 
 var (
@@ -44,6 +46,8 @@ var errStopped = errors.New("the stream event loop has stopped")
 type Store interface {
 	Load(ctx context.Context) (stream.State, error)
 	Save(ctx context.Context, c stream.Commit) error
+	// Prune drops stored history the engine no longer needs.
+	Prune(ctx context.Context) error
 }
 
 // RuleSource lists every stored rule.
@@ -62,6 +66,7 @@ type Loop struct {
 	engine  *service.Engine
 	store   Store
 	rules   RuleSource
+	history History // nil: series warm up from ticks only
 	feed    <-chan market.Tick
 	logger  *slog.Logger
 	inbox   chan request
@@ -69,19 +74,28 @@ type Loop struct {
 	symbols atomic.Pointer[[]string]
 	changed chan struct{}
 	stale   bool // the last commit failed and the reload too: memory may be ahead of the database
+
+	warmQueue  []stream.Series // series waiting for a fetch slot
+	warming    int             // fetches in flight
+	warmed     chan warmed
+	retryDelay time.Duration
+	workers    sync.WaitGroup // fetches and the pruner: Run returns after they stop
 }
 
-// New builds the loop; Start loads its state and Run handles events.
-func New(engine *service.Engine, store Store, rules RuleSource, feed <-chan market.Tick, logger *slog.Logger) *Loop {
+// New builds the loop; Start loads its state and Run handles events. A nil history turns warm-up off.
+func New(engine *service.Engine, store Store, rules RuleSource, history History, feed <-chan market.Tick, logger *slog.Logger) *Loop {
 	l := &Loop{
-		engine:  engine,
-		store:   store,
-		rules:   rules,
-		feed:    feed,
-		logger:  logger,
-		inbox:   make(chan request, inboxSize),
-		done:    make(chan struct{}),
-		changed: make(chan struct{}, 1),
+		engine:     engine,
+		store:      store,
+		rules:      rules,
+		history:    history,
+		feed:       feed,
+		logger:     logger,
+		inbox:      make(chan request, inboxSize),
+		done:       make(chan struct{}),
+		changed:    make(chan struct{}, 1),
+		warmed:     make(chan warmed, maxWarmups),
+		retryDelay: warmRetryDelay,
 	}
 	l.symbols.Store(&[]string{})
 
@@ -96,14 +110,36 @@ func (l *Loop) Start(ctx context.Context) error {
 // Run handles events until ctx ends.
 func (l *Loop) Run(ctx context.Context) error {
 	defer close(l.done)
+	defer l.workers.Wait()
 	flush := time.NewTicker(flushInterval)
 	defer flush.Stop()
 	batch := make([]market.Tick, 0, maxBatch)
 
+	l.workers.Go(func() {
+		prune := time.NewTicker(pruneInterval)
+		defer prune.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-prune.C:
+				if err := l.store.Prune(ctx); err != nil && ctx.Err() == nil {
+					l.logger.Warn("stream history prune failed", "error", err)
+				}
+			}
+		}
+	})
+
 	for {
+		// Every event can create series (a rule, a reload); Pending is empty otherwise.
+		l.warmUp(ctx)
+
 		select {
 		case <-ctx.Done():
 			return nil
+
+		case w := <-l.warmed:
+			l.applyWarm(ctx, w)
 
 		case req := <-l.inbox:
 			req.reply <- l.handle(ctx, req.apply)
@@ -157,7 +193,8 @@ func (l *Loop) handle(ctx context.Context, apply func(time.Time) (stream.Commit,
 		return err
 	}
 
-	if !save && len(commit.Alerts) == 0 && len(commit.Rules) == 0 {
+	// Only the last price changed: the flush timer stores it, a tick costs no SQL.
+	if !save && len(commit.Alerts) == 0 && len(commit.Rules) == 0 && len(commit.Candles) == 0 && len(commit.News) == 0 {
 		return nil
 	}
 	commit.Symbols = append(commit.Symbols, l.engine.Flush()...)
@@ -188,6 +225,7 @@ func (l *Loop) reload(ctx context.Context) error {
 	}
 
 	l.engine.Restore(rules, state)
+	l.warmQueue = l.warmQueue[:0] // Restore lists every live series as pending again
 	l.stale = false
 	l.publishSymbols()
 
@@ -212,6 +250,13 @@ func (l *Loop) Submit(ctx context.Context, ticks []market.Tick) error {
 			ticksTotal.WithLabelValues("eval").Add(float64(len(ticks)))
 		}
 		return commit, true, err
+	})
+}
+
+// SubmitDaily applies one daily step and returns once its commit is stored.
+func (l *Loop) SubmitDaily(ctx context.Context, step stream.DailyStep) error {
+	return l.call(ctx, func(now time.Time) (stream.Commit, bool, error) {
+		return l.engine.Daily(step, now), false, nil
 	})
 }
 

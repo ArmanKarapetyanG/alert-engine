@@ -3,45 +3,16 @@
 import { api, health } from './api.js';
 import { createFeed } from './alerts.js';
 import { createBuilder } from './builder.js';
-import { describe, isDaily } from './describe.js';
+import { describe, isDaily, onFeed } from './describe.js';
 import { el } from './dom.js';
+import { createMarket } from './market.js';
+import { createNotifier } from './notify.js';
 import { createRules } from './rules.js';
+import { TEMPLATES } from './templates.js';
 
 const USER_KEY = 'alert-engine.user';
 const QUICK = ['EUR/USD', 'BTC/USD', 'ETH/USD', 'GBP/USD', 'XAU/USD', 'AAPL', 'MSFT', 'SPY'];
 const MAX_NAME = 120;
-
-const TEMPLATES = [
-  {
-    label: 'Price crosses a level',
-    name: 'EUR/USD breaks 1.085',
-    symbols: ['EUR/USD'],
-    condition: { all: [{ left: { price: {} }, op: 'crosses_above', right: { value: 1.085 } }] },
-  },
-  {
-    label: 'RSI oversold (5min)',
-    name: 'BTC/USD oversold',
-    symbols: ['BTC/USD'],
-    condition: { all: [{ left: { indicator: { name: 'rsi', interval: '5min', time_period: 14 } }, op: 'lt', right: { value: 30 } }] },
-  },
-  {
-    label: 'Price above SMA 20 (daily)',
-    name: 'AAPL above its 20-day average',
-    symbols: ['AAPL'],
-    condition: { all: [{ left: { price: {} }, op: 'crosses_above', right: { indicator: { name: 'sma', interval: '1day', time_period: 20 } } }] },
-  },
-  {
-    label: 'Earnings beat, RSI < 45',
-    name: 'Earnings beat on a pullback',
-    symbols: ['AAPL', 'MSFT'],
-    condition: {
-      all: [
-        { left: { field: 'earnings.earnings.0.surprise_prc' }, op: 'gt', right: { value: 0 } },
-        { left: { indicator: { name: 'rsi', interval: '1day', time_period: 14 } }, op: 'lt', right: { value: 45 } },
-      ],
-    },
-  },
-];
 
 const $ = (id) => document.getElementById(id);
 const form = $('rule-form');
@@ -74,16 +45,32 @@ function showMessage(text, kind) {
   message.className = `message ${kind}`;
 }
 
+// renderChips warns on a symbol the price feed rejected, unless the rule is daily and needs no ticks.
 function renderChips() {
+  const stream = !isDaily(builder.condition());
   $('symbol-chips').replaceChildren(
     ...symbols.map((s) =>
-      el('span', { className: 'chip removable' }, [
+      el('span', {
+        className: `chip removable${stream && onFeed(s) && market.rejected(s) ? ' warn' : ''}`,
+        title: stream && onFeed(s) && market.rejected(s) ? `${s} is not on the live price feed: a stream rule cannot fire for it` : undefined,
+      }, [
         s,
         el('button', { type: 'button', className: 'chip-x', 'aria-label': `Remove ${s}`, text: '×', onclick: () => setSymbols(symbols.filter((x) => x !== s)) }),
       ]),
     ),
   );
   refresh();
+}
+
+// showError shows an error and marks the input its "path: reason" points at.
+function showError(text) {
+  showMessage(text, 'error');
+  const path = text.split(':')[0];
+  if (path.startsWith('condition')) builder.highlight(path);
+  else if (path.startsWith('symbols')) {
+    $('symbols-box').classList.add('invalid');
+    symbolInput.focus();
+  } else if (path.startsWith('name')) nameInput.classList.add('invalid');
 }
 
 function setSymbols(next) {
@@ -94,14 +81,33 @@ function setSymbols(next) {
 
 const builder = createBuilder($('builder'), () => {
   if (message.classList.contains('error')) showMessage('', '');
-  refresh();
+  renderChips();
 });
+
+const market = createMarket({
+  box: $('market'),
+  text: $('market-text'),
+  onChange() {
+    renderChips();
+    rules.repaintFeed();
+  },
+});
+
+const notifier = createNotifier($('notify'));
+
+function selectRule(rule) {
+  rules.select(rule ? rule.rule_id : 0);
+  feed.filter(rule ? rule.rule_id : 0, rule ? rule.name : '');
+}
 
 const rules = createRules({
   list: $('rules'),
   empty: $('rules-empty'),
   count: $('rules-count'),
   error: $('rules-error'),
+  search: $('rules-search'),
+  rejected: (symbol) => market.rejected(symbol),
+  onSelect: selectRule,
   onUse(rule) {
     nameInput.value = `${rule.name} (copy)`;
     setSymbols(rule.symbols || []);
@@ -114,14 +120,18 @@ const rules = createRules({
 const feed = createFeed({
   list: $('alerts'),
   empty: $('alerts-empty'),
+  cleared: $('alerts-cleared'),
   count: $('alerts-count'),
   status: $('feed-status'),
   statusText: $('feed-text'),
-  ruleName: (id) => rules.name(id),
+  filterBar: $('alerts-filter'),
+  filterText: $('alerts-filter-text'),
+  ruleOf: (id) => rules.rule(id),
   onAlert: (alert, at) => rules.noteAlert(alert, at),
-  onUnseen(n) {
+  onFresh(alerts, ruleName) {
+    notifier.show(alerts, ruleName);
     if (!document.hidden) return;
-    unseen += n;
+    unseen += alerts.length;
     document.title = `(${unseen}) Alert Engine`;
   },
 });
@@ -139,6 +149,14 @@ async function submit(event) {
   if (symbolInput.value.trim()) setSymbols([...symbols, ...symbolInput.value.split(/[\s,]+/)]);
   symbolInput.value = '';
   const body = request();
+
+  // The obvious mistakes are caught here and shown exactly like the engine's 400s.
+  const mistake = symbols.length === 0 ? ['symbols', 'add at least one symbol, e.g. EUR/USD or AAPL'] : builder.check();
+  if (mistake) {
+    showError(`${mistake[0]}: ${mistake[1]}`);
+    return;
+  }
+
   const button = $('submit');
   button.disabled = true;
   showMessage('Creating…', 'muted');
@@ -147,11 +165,7 @@ async function submit(event) {
   try {
     created = await api.createRule(user, body);
   } catch (err) {
-    showMessage(err.message, 'error');
-    const path = err.message.split(':')[0];
-    if (path.startsWith('condition')) builder.highlight(path);
-    else if (path.startsWith('symbols')) $('symbols-box').classList.add('invalid');
-    else if (path.startsWith('name')) nameInput.classList.add('invalid');
+    showError(err.message);
     return;
   } finally {
     button.disabled = false;
@@ -216,6 +230,11 @@ function init() {
   });
   form.addEventListener('submit', submit);
   $('rules-refresh').addEventListener('click', () => rules.load());
+  $('alerts-clear').addEventListener('click', () => feed.clear());
+  $('alerts-all').addEventListener('click', () => selectRule(null));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('alerts-filter').hidden) selectRule(null);
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     unseen = 0;
@@ -226,10 +245,12 @@ function init() {
   switchUser(id);
   pollHealth();
   setInterval(pollHealth, 10000);
+  market.start();
   setInterval(() => {
     const now = Date.now();
     feed.tick(now);
     rules.tick(now);
+    market.tick(now);
   }, 1000);
 }
 

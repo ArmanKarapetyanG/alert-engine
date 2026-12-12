@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ArmanKarapetyanG/alert-engine/app/market/indicator"
 	"github.com/ArmanKarapetyanG/alert-engine/app/rule"
 	"github.com/ArmanKarapetyanG/alert-engine/app/rule/condition"
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/event"
@@ -93,6 +95,39 @@ func (s *Service) Create(ctx context.Context, userID string, body []byte) (*rule
 		return nil, &rule.InvalidError{Reason: err.Error()}
 	}
 	r.Condition = cond
+
+	// The engine computes intraday indicators itself, so only the ones it knows;
+	// a 1day indicator comes from the API: any name it offers, of its lines one that exists.
+	needs := cond.Needs()
+	var onStream, daily string
+	for _, spec := range needs.Indicators {
+		params, err := url.ParseQuery(spec.Params)
+		switch {
+		case err != nil:
+		case spec.Interval == condition.IntervalDaily:
+			daily = spec.String()
+			err = indicator.CheckOutput(spec.Name, params.Get("output"))
+		default:
+			onStream = spec.String()
+			_, err = indicator.New(spec.Name, params)
+		}
+		if err != nil {
+			return nil, invalid("condition: indicator %s: %v", spec, err)
+		}
+	}
+
+	// A rule runs on ticks or on daily data. One that reads both would never see
+	// its stream indicators on a daily candle: refused, not accepted to stay silent.
+	switch {
+	case daily != "":
+	case len(needs.Fields) > 0:
+		daily = "field " + needs.Fields[0]
+	case needs.News:
+		daily = "news"
+	}
+	if onStream != "" && daily != "" {
+		return nil, invalid("condition: %s is computed on ticks and %s is daily data: a rule runs on one of them, so make two rules", onStream, daily)
+	}
 
 	count, err := s.store.Count(ctx, userID)
 	if err != nil {

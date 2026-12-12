@@ -70,7 +70,13 @@ type Client struct {
 	http   *http.Client
 	budget *budget
 	now    func() time.Time
+	// background requests leave the budget's reserve to interactive ones (see Background).
+	background bool
+	*responses
+}
 
+// responses is what every view of a client shares: the cache and the requests in flight.
+type responses struct {
 	mu       sync.Mutex
 	cache    *lru
 	inflight map[string]*call // one entry per distinct request being sent, so bounded by the callers
@@ -88,14 +94,22 @@ type parseFunc func(body []byte) (any, time.Time, error)
 // New builds a client; no request is sent until a method is called.
 func New(cfg Config, logger *slog.Logger) *Client {
 	return &Client{
-		cfg:      cfg,
-		logger:   logger,
-		http:     &http.Client{Timeout: requestTimeout},
-		budget:   newBudget(cfg.CreditsPerMinute),
-		now:      time.Now,
-		cache:    newLRU(),
-		inflight: make(map[string]*call),
+		cfg:       cfg,
+		logger:    logger,
+		http:      &http.Client{Timeout: requestTimeout},
+		budget:    newBudget(cfg.CreditsPerMinute),
+		now:       time.Now,
+		responses: &responses{cache: newLRU(), inflight: make(map[string]*call)},
 	}
+}
+
+// Background returns a view of the client for work no one waits on: it shares
+// the cache, the requests in flight and the budget, but spends credits only
+// while the budget's reserve stays free, so a backtest is never starved by it.
+func (c *Client) Background() *Client {
+	view := *c
+	view.background = true
+	return &view
 }
 
 // Raw performs one GET and returns the response body; the probe command uses it.
@@ -150,7 +164,7 @@ func (c *Client) get(ctx context.Context, kind, path string, query url.Values, p
 	var expires time.Time
 	var body []byte
 	for {
-		if own.err = c.budget.take(ctx); own.err != nil {
+		if own.err = c.budget.take(ctx, c.background); own.err != nil {
 			break
 		}
 		body, own.err = c.send(ctx, path, query)

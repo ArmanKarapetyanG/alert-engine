@@ -29,6 +29,15 @@ func (d day) Field(path string) (float64, bool) {
 	return v, ok
 }
 
+// News is never present in history: a backtest has no news steps.
+func (d day) News() (float64, bool) { return 0, false }
+
+// Day is a closed daily candle as a condition sees it: its close as the price,
+// the indicator values at its time, and the current fields of the symbol.
+func Day(candle market.Candle, series map[condition.Indicator]map[time.Time]float64, fields map[string]float64) condition.Values {
+	return day{candle: candle, series: series, fields: fields}
+}
+
 // replay runs the firing rule over one symbol's candles, oldest first, and
 // returns the firings of the last days candles. The candle before the window
 // only sets the starting state; fields hold the current value of each path

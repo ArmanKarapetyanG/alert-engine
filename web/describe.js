@@ -20,14 +20,20 @@ export function describeOperand(o) {
     const parts = String(o.field).split('.').filter((p) => p && !/^\d+$/.test(p));
     return parts.length ? parts[parts.length - 1] : '?';
   }
+  if ('news' in o) return 'news';
   if ('indicator' in o) {
-    const spec = o.indicator || {};
-    const params = Object.entries(spec)
-      .filter(([k]) => k !== 'name' && k !== 'interval')
-      .map(([, v]) => String(v));
-    return `${String(spec.name || '?').toUpperCase()}(${[...params, spec.interval].filter(Boolean).join(', ')})`;
+    const { name, interval, output, ...rest } = o.indicator || {};
+    const params = Object.values(rest).map(String);
+    const line = output && output !== name ? ` ${String(output).replace(/_/g, ' ')}` : '';
+    return `${String(name || '?').toUpperCase()}${line}(${[...params, interval].filter(Boolean).join(', ')})`;
   }
   return '?';
+}
+
+// isFreshNews spots the canonical news rule: news > 0 (or >= 1) reads "fresh news".
+function isFreshNews(c) {
+  if (!c.left || !('news' in c.left) || !c.right || !('value' in c.right)) return false;
+  return (c.op === 'gt' && Number(c.right.value) === 0) || (c.op === 'gte' && Number(c.right.value) === 1);
 }
 
 export function describe(cond, nested = false) {
@@ -39,19 +45,32 @@ export function describe(cond, nested = false) {
     const text = parts.join(mode === 'all' ? ' AND ' : ' OR ');
     return nested && parts.length > 1 ? `(${text})` : text;
   }
+  if (isFreshNews(cond)) return 'fresh news';
   return `${describeOperand(cond.left)} ${words[cond.op] || cond.op || '?'} ${describeOperand(cond.right)}`;
 }
 
-// isDaily mirrors the engine: a 1day indicator or a field makes a daily rule.
-export function isDaily(cond) {
-  if (!cond || typeof cond !== 'object') return false;
+// operands lists every operand of a condition tree.
+export function operands(cond) {
+  if (!cond || typeof cond !== 'object') return [];
   for (const mode of ['all', 'any']) {
-    if (Array.isArray(cond[mode])) return cond[mode].some(isDaily);
+    if (Array.isArray(cond[mode])) return cond[mode].flatMap(operands);
   }
-  return [cond.left, cond.right].some(
-    (o) => o && typeof o === 'object' && ('field' in o || (o.indicator && o.indicator.interval === '1day')),
-  );
+  return [cond.left, cond.right].filter((o) => o && typeof o === 'object');
 }
+
+// isDaily mirrors the engine: a 1day indicator, a field or news makes a daily rule.
+export function isDaily(cond) {
+  return operands(cond).some((o) => 'field' in o || 'news' in o || (o.indicator && o.indicator.interval === '1day'));
+}
+
+// intradayIndicator names the first indicator a daily backtest cannot run, or ''.
+export function intradayIndicator(cond) {
+  const o = operands(cond).find((x) => x.indicator && x.indicator.interval && x.indicator.interval !== '1day');
+  return o ? `${String(o.indicator.name).toUpperCase()} on ${o.indicator.interval}` : '';
+}
+
+// onFeed tells whether a symbol depends on the WebSocket feed: EVAL: symbols get ticks only from /eval/ticks.
+export const onFeed = (symbol) => !String(symbol).startsWith('EVAL:');
 
 export function formatNumber(v) {
   if (typeof v !== 'number') return JSON.stringify(v);
@@ -74,6 +93,11 @@ export function ago(date, now) {
   const h = Math.floor(m / 60);
   if (h < 48) return `${h} h ago`;
   return `${Math.floor(h / 24)} d ago`;
+}
+
+// candleDate formats the UTC date of a daily candle: "11 Nov 2026".
+export function candleDate(date) {
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
 export function localTime(date) {

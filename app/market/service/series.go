@@ -2,12 +2,15 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -19,13 +22,28 @@ import (
 // the longest indicator warm-up and a backtest window.
 const dailyBars = 400
 
-var intradayIntervals = map[string]time.Duration{
-	"1min": time.Minute, "5min": 5 * time.Minute, "15min": 15 * time.Minute, "30min": 30 * time.Minute,
-	"45min": 45 * time.Minute, "1h": time.Hour, "2h": 2 * time.Hour, "4h": 4 * time.Hour, "8h": 8 * time.Hour,
+// series is a parsed /time_series or indicator response: closed candles, oldest
+// first. Thousands of them are cached, so it is flat: the keys once, the times
+// as unix seconds and the values of all rows side by side.
+type series struct {
+	keys   []string  // the value keys of a row, in the API's order
+	times  []int64   // candle times
+	values []float64 // len(times) rows of len(keys) values, NaN where a row has none
 }
 
-// series is a parsed /time_series or indicator response: closed candles, oldest first.
-type series []row
+// column returns the position of key in a row, -1 when the series has no such key.
+func (s series) column(key string) int {
+	return slices.Index(s.keys, key)
+}
+
+// at returns the candle time of row i and its value in column col; false when the row has none.
+func (s series) at(i, col int) (time.Time, float64, bool) {
+	if col < 0 {
+		return time.Time{}, 0, false
+	}
+	v := s.values[i*len(s.keys)+col]
+	return time.Unix(s.times[i], 0).UTC(), v, !math.IsNaN(v)
+}
 
 // row is one element of "values": its numeric keys in the API's order.
 type row struct {
@@ -45,15 +63,28 @@ func (r row) get(key string) (float64, bool) {
 
 // Daily returns the closed daily candles of a symbol, oldest first: the last dailyBars of them.
 func (c *Client) Daily(ctx context.Context, symbol string) ([]market.Candle, error) {
-	rows, err := c.series(ctx, "time_series", "/time_series", symbol, condition.IntervalDaily, url.Values{})
+	return c.candles(ctx, symbol, condition.IntervalDaily)
+}
+
+// Candles returns the closed candles of an intraday series, oldest first: the last dailyBars of them.
+func (c *Client) Candles(ctx context.Context, symbol, interval string) ([]market.Candle, error) {
+	if interval == condition.IntervalDaily {
+		return nil, fmt.Errorf("candles: %q is not an intraday interval", interval)
+	}
+	return c.candles(ctx, symbol, interval)
+}
+
+func (c *Client) candles(ctx context.Context, symbol, interval string) ([]market.Candle, error) {
+	rows, err := c.series(ctx, "time_series", "/time_series", symbol, interval, url.Values{}, "close")
 	if err != nil {
 		return nil, err
 	}
 
-	candles := make([]market.Candle, 0, len(rows))
-	for _, r := range rows {
-		if price, ok := r.get("close"); ok {
-			candles = append(candles, market.Candle{Time: r.time, Close: price})
+	col := rows.column("close")
+	candles := make([]market.Candle, 0, len(rows.times))
+	for i := range rows.times {
+		if t, price, ok := rows.at(i, col); ok {
+			candles = append(candles, market.Candle{Time: t, Close: price})
 		}
 	}
 	return candles, nil
@@ -73,32 +104,37 @@ func (c *Client) Indicator(ctx context.Context, symbol string, spec condition.In
 		return nil, err
 	}
 
-	values := make(map[time.Time]float64, len(rows))
-	for _, r := range rows {
-		key := output
-		if key == "" {
-			key = spec.Name
-			if _, ok := r.get(key); !ok && len(r.keys) > 0 {
-				key = r.keys[0]
-			}
-		}
-		if v, ok := r.get(key); ok {
-			values[r.time] = v
+	// Without an output the value is the key named like the indicator, else the API's first key.
+	key := cmp.Or(output, spec.Name)
+	if output == "" && rows.column(key) < 0 && len(rows.keys) > 0 {
+		key = rows.keys[0]
+	}
+	col := rows.column(key)
+	values := make(map[time.Time]float64, len(rows.times))
+	for i := range rows.times {
+		if t, v, ok := rows.at(i, col); ok {
+			values[t] = v
 		}
 	}
 	return values, nil
 }
 
-// series fetches the last dailyBars candles of a series and drops the one still open.
-func (c *Client) series(ctx context.Context, kind, path, symbol, interval string, params url.Values) (series, error) {
-	step, intraday := intradayIntervals[interval]
-	if !intraday && interval != condition.IntervalDaily {
-		return nil, fmt.Errorf("unsupported interval %q", interval)
+// series fetches the last dailyBars candles of a series and drops the one still
+// open. keep names the row keys to keep; without it every numeric key is kept.
+func (c *Client) series(ctx context.Context, kind, path, symbol, interval string, params url.Values, keep ...string) (series, error) {
+	step, ok := condition.IntervalLength(interval)
+	if !ok {
+		return series{}, fmt.Errorf("unsupported interval %q", interval)
 	}
+	intraday := interval != condition.IntervalDaily
 	params.Set("symbol", symbol)
 	params.Set("interval", interval)
 	params.Set("outputsize", strconv.Itoa(dailyBars))
 	params.Set("order", "asc")
+	if intraday {
+		// Intraday bars in UTC whatever the exchange, so candle times match tick times.
+		params.Set("timezone", "UTC")
+	}
 
 	value, err := c.get(ctx, kind, path, params, func(body []byte) (any, time.Time, error) {
 		var response struct {
@@ -112,7 +148,7 @@ func (c *Client) series(ctx context.Context, kind, path, symbol, interval string
 		}
 		// Forex and crypto series carry no exchange_timezone: their dates are UTC.
 		loc := time.UTC
-		if response.Meta.ExchangeTimezone != "" {
+		if response.Meta.ExchangeTimezone != "" && !intraday {
 			var err error
 			if loc, err = time.LoadLocation(response.Meta.ExchangeTimezone); err != nil {
 				return nil, time.Time{}, fmt.Errorf("twelve data: %s: %w", path, err)
@@ -126,7 +162,7 @@ func (c *Client) series(ctx context.Context, kind, path, symbol, interval string
 			expires = now.Truncate(step).Add(step)
 		}
 
-		rows := make(series, 0, len(response.Values))
+		rows := series{keys: keep, times: make([]int64, 0, len(response.Values))}
 		for _, raw := range response.Values {
 			r, err := parseRow(raw, loc, intraday)
 			if err != nil {
@@ -135,12 +171,23 @@ func (c *Client) series(ctx context.Context, kind, path, symbol, interval string
 			if (intraday && r.time.Add(step).After(now)) || (!intraday && !r.time.Before(today)) {
 				continue
 			}
-			rows = append(rows, r)
+
+			if len(rows.times) == 0 && len(keep) == 0 {
+				rows.keys = r.keys
+			}
+			rows.times = append(rows.times, r.time.Unix())
+			for _, key := range rows.keys {
+				v, ok := r.get(key)
+				if !ok {
+					v = math.NaN()
+				}
+				rows.values = append(rows.values, v)
+			}
 		}
 		return rows, expires, nil
 	})
 	if err != nil {
-		return nil, err
+		return series{}, err
 	}
 	return value.(series), nil
 }

@@ -26,7 +26,6 @@ type AppConfig struct {
 	Runtime  RuntimeConfig `yaml:"runtime" envPrefix:"RUNTIME_"`
 
 	TwelveData TwelveDataConfig `yaml:"twelveData" envPrefix:"TD_"`
-	Eval       EvalConfig       `yaml:"eval" envPrefix:"EVAL_"`
 }
 
 // HTTPConfig controls the public listener: the API and the UI.
@@ -63,11 +62,6 @@ func (c TwelveDataConfig) Key() (string, error) {
 	}
 
 	return strings.TrimSpace(string(content)), nil
-}
-
-// EvalConfig guards POST /eval/ticks; an empty Token rejects every request with 401.
-type EvalConfig struct {
-	Token string `yaml:"-" env:"TOKEN"`
 }
 
 // RuntimeConfig bounds process start-up, shutdown and probes.

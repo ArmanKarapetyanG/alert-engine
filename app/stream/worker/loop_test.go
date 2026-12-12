@@ -43,6 +43,14 @@ func (s *memStore) Save(_ context.Context, c stream.Commit) error {
 	return nil
 }
 
+func (s *memStore) Prune(context.Context) error { return nil }
+
+func (s *memStore) alertCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.alerts)
+}
+
 type ruleList []rule.Rule
 
 func (r ruleList) All(context.Context) ([]rule.Rule, error) {
@@ -55,7 +63,7 @@ func TestLoopSubmit(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &memStore{}
-	loop := New(service.New(), store, ruleList{{ID: 1, UserID: "u", Symbols: []string{"EVAL:A"}, Condition: c}}, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	loop := New(service.New(), store, ruleList{{ID: 1, UserID: "u", Symbols: []string{"EVAL:A"}, Condition: c}}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := loop.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -94,5 +102,88 @@ func TestLoopSubmit(t *testing.T) {
 	<-stopped
 	if err := loop.Submit(context.Background(), ticks); !errors.Is(err, errStopped) {
 		t.Fatalf("submit after stop: %v, want %v", err, errStopped)
+	}
+}
+
+type missing struct{}
+
+func (missing) Error() string  { return "twelve data: 400 symbol not found" }
+func (missing) NotFound() bool { return true }
+
+// history answers with errs[i] on call i, then with three closed 1min candles.
+type history struct {
+	mu    sync.Mutex
+	errs  []error
+	calls int
+}
+
+func (h *history) Candles(_ context.Context, symbol, interval string) ([]market.Candle, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls++
+	if h.calls <= len(h.errs) {
+		return nil, h.errs[h.calls-1]
+	}
+	if symbol != "BTC/USD" || interval != "1min" {
+		return nil, missing{}
+	}
+	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	return []market.Candle{{Time: at, Close: 10}, {Time: at.Add(time.Minute), Close: 11}, {Time: at.Add(2 * time.Minute), Close: 12}}, nil
+}
+
+func (h *history) callCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.calls
+}
+
+func TestLoopWarmUp(t *testing.T) {
+	// SMA(3) of the closes 10, 11, 12 is 11: the rule holds on the first tick once warmed up.
+	c, err := condition.Parse([]byte(`{"left": {"indicator": {"name": "sma", "interval": "1min", "time_period": 3}}, "op": "gt", "right": {"value": 10.5}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name       string
+		errs       []error
+		wantCalls  int
+		wantAlerts int
+	}{
+		{"the history warms the indicator up", nil, 1, 1},
+		{"a failed fetch is retried", []error{errors.New("connection reset")}, 2, 1},
+		{"an unknown symbol is not retried", []error{missing{}}, 1, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &history{errs: tt.errs}
+			store := &memStore{}
+			rules := ruleList{{ID: 1, UserID: "u", Symbols: []string{"BTC/USD"}, Condition: c}}
+			loop := New(service.New(), store, rules, h, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			loop.retryDelay = time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if err := loop.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = loop.Run(ctx) }()
+
+			// Ticks a second apart until the rule fires: all inside the minute 10:03, so they
+			// close no candle and only the history can give the indicator a value.
+			at := time.Date(2026, 12, 12, 10, 3, 30, 0, time.UTC)
+			for range 25 {
+				if store.alertCount() > 0 {
+					break
+				}
+				if err := loop.Submit(ctx, []market.Tick{{Symbol: "BTC/USD", Price: 12, Time: at}}); err != nil {
+					t.Fatal(err)
+				}
+				at = at.Add(time.Second)
+				time.Sleep(20 * time.Millisecond)
+			}
+
+			if got, alerts := h.callCount(), store.alertCount(); got != tt.wantCalls || alerts != tt.wantAlerts {
+				t.Fatalf("%d history calls, %d alerts; want %d calls, %d alerts", got, alerts, tt.wantCalls, tt.wantAlerts)
+			}
+		})
 	}
 }

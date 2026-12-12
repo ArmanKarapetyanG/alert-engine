@@ -47,6 +47,7 @@ func subscriptionMessage(action, symbols string) []byte {
 }
 
 // tick converts a price event; ok is false for anything else or a price event missing a field.
+// The event's timestamp is the minute the price belongs to; the reader adds when it arrived.
 func (f serverFrame) tick() (market.Tick, bool) {
 	if f.Event != "price" || f.Symbol == "" || f.Price == nil || f.Timestamp == nil {
 		return market.Tick{}, false

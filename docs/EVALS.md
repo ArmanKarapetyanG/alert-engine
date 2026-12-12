@@ -18,7 +18,7 @@ The script was read as text, never run. Expected dates were reproduced offline f
 | `--after-restart FILE` | none | Runs only reachability + restart checks with that state file. All other flags except `--url` are ignored. |
 
 - Environment variables: none are read.
-- Bearer token: the public script sends NO `Authorization` header anywhere and never calls `POST /eval/ticks`. There is no token flag. The hidden grader uses `/eval/ticks` with `Authorization: Bearer <token>` (task README).
+- Bearer token: the public script sends NO `Authorization` header anywhere and never calls `POST /eval/ticks`. There is no token flag. The hidden grader calls `/eval/ticks` with no token: the organizers made the endpoint public on 12.12 at 12:59 (task README, commit a2362a2).
 - User endpoints get no auth header. They must work without auth.
 - If now >= `valid_until` (`2026-12-13T00:00:00Z`) it prints `NOTE: daily expectations may be stale: ...`.
 - Output: a section title, then `[PASS]`/`[FAIL] <id> <detail>` per case, `[INFO]` notes (stream latency median/max), then `Summary` with `passed/total` per section, `Level N (name): pass|fail, x/y` and `Score: s/max for the levels this run covers`.

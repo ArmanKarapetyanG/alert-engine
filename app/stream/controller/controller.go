@@ -1,9 +1,9 @@
 // Package controller serves POST /eval/ticks: reference ticks that take the same path as the feed.
+// The endpoint is public, so it takes only EVAL: symbols: nobody can forge the price of a live one.
 package controller
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -31,13 +31,12 @@ type Submitter interface {
 // Controller handles eval ticks.
 type Controller struct {
 	ticks  Submitter
-	token  string
 	logger *slog.Logger
 }
 
-// New returns the controller; an empty token rejects every request.
-func New(ticks Submitter, token string, logger *slog.Logger) *Controller {
-	return &Controller{ticks: ticks, token: token, logger: logger}
+// New returns the controller.
+func New(ticks Submitter, logger *slog.Logger) *Controller {
+	return &Controller{ticks: ticks, logger: logger}
 }
 
 // Register adds POST /eval/ticks to the router.
@@ -46,13 +45,6 @@ func (c *Controller) Register(r gin.IRouter) {
 }
 
 func (c *Controller) post(ctx *gin.Context) {
-	got := []byte(ctx.GetHeader("Authorization"))
-	want := []byte("Bearer " + c.token)
-	if c.token == "" || subtle.ConstantTimeCompare(got, want) != 1 {
-		httpx.Fail(ctx, http.StatusUnauthorized, "send the header \"Authorization: Bearer TOKEN\" with the eval token you were given")
-		return
-	}
-
 	body, err := io.ReadAll(http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxBody))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
@@ -98,6 +90,10 @@ func (c *Controller) post(ctx *gin.Context) {
 		}
 		if json.Unmarshal(fields.Symbol, &ticks[i].Symbol) != nil || ticks[i].Symbol == "" {
 			httpx.Fail(ctx, http.StatusBadRequest, "ticks[%d].symbol is required: a non-empty string such as \"EVAL:A\"", i)
+			return
+		}
+		if !market.IsEval(ticks[i].Symbol) {
+			httpx.Fail(ctx, http.StatusBadRequest, "ticks[%d].symbol %q must start with %q: a live symbol gets its ticks only from the feed", i, ticks[i].Symbol, market.EvalPrefix)
 			return
 		}
 		if len(fields.Price) == 0 || string(fields.Price) == "null" || json.Unmarshal(fields.Price, &ticks[i].Price) != nil {

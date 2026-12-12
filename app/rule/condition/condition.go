@@ -18,6 +18,7 @@ type Values interface {
 	Price() (float64, bool)
 	Indicator(spec Indicator) (float64, bool)
 	Field(path string) (float64, bool)
+	News() (float64, bool)
 }
 
 // Indicator names an indicator series. It is comparable, so it can key a map.
@@ -32,6 +33,7 @@ type Needs struct {
 	Price      bool
 	Indicators []Indicator
 	Fields     []string
+	News       bool
 }
 
 // Condition is a validated condition tree. It marshals to the JSON it was parsed from.
