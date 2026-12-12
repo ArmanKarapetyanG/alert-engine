@@ -20,6 +20,8 @@ is built. Later decisions are one line each in README `## Decision log`.
 | `app/stream/{controller,service,repository,worker}` | `POST /eval/ticks`, the tick path (a state machine), its SQL, the event loop |
 | `app/market` | `Tick` and `Candle` |
 | `app/market/worker` | the Twelve Data WebSocket feed |
+| `app/market/controller` | `GET /api/feed`: what the feed reports about itself |
+| `app/market/indicator` | indicators on the stream: incremental formulas, their registry, the API's indicator names |
 | `app/market/service` | the only Twelve Data REST client: credits, cache, `429` |
 | `app/daily/{controller,service,worker}` | backtest and the daily evaluation |
 
@@ -32,7 +34,7 @@ The engine is event-driven: a domain announces what happened and does not call t
 | Event | Published by | Consumed by |
 | --- | --- | --- |
 | `market.Tick` | the WebSocket feed (a channel), `POST /eval/ticks` (a request that waits for its result) | the stream event loop |
-| `rule.Created`, `rule.Deleted` | the rules service, after the store changed | the stream event loop (later the daily one) |
+| `rule.Created`, `rule.Deleted` | the rules service, after the store changed | the stream event loop, the daily worker |
 | live symbols changed | the stream event loop | the feed: subscribe, unsubscribe |
 | closed daily candle, fresh fundamentals, news item (levels 7 and 8) | the market workers | the daily event loop |
 | alert fired | an event loop, inside the commit: the `alerts` table is the durable log of these events | `GET /alerts`; the live UI stream reads on from the last id it saw |
@@ -128,8 +130,9 @@ not a rule watches it, and the order check needs it.
 
 ## Daily rules and backtest (`app/daily`)
 
-- A rule is daily when it reads a `1day` indicator, a `field` or `news`; other rules run on the stream. Any
-  rule can be backtested. A rule that reads both a stream indicator and daily data is refused with a `400`:
+- A rule is daily when it reads a `1day` indicator, a `field` or `news`; other rules run on the stream. A
+  rule can be backtested unless it reads an indicator on a stream interval (`400`). A rule that reads both
+  a stream indicator and daily data is refused with a `400`:
   on a daily candle its stream indicator would have no value and the rule would silently never fire.
 - Backtest replays the same `condition.Holds` and `Fires` over closed daily candles: `price` is the close,
   `prev` is the previous candle, the days before the window set the starting state, alerts are reported

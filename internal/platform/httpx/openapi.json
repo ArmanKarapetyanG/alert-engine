@@ -66,7 +66,7 @@
       "get": {
         "operationId": "backtestRule",
         "summary": "What the rule would have fired over the last N trading days",
-        "description": "Replays the same condition semantics over closed daily candles: price is the close, crossings compare with the previous candle, days before the window set the starting state, today's open candle is dropped. A trading day is a day with a daily candle for that symbol. A field is the current value, the same on every day of the window. Any rule can be backtested.",
+        "description": "Replays the same condition semantics over closed daily candles: price is the close, crossings compare with the previous candle, days before the window set the starting state, today's open candle is dropped. A trading day is a day with a daily candle for that symbol. A field is the current value, the same on every day of the window. A rule that reads an indicator on a stream interval cannot be backtested (400 with the reason); every other rule can.",
         "parameters": [{"name": "days", "in": "query", "required": false, "description": "Number of trading days, 1..365; default 30.", "schema": {"type": "integer", "minimum": 1, "maximum": 365, "default": 30}}],
         "responses": {
           "200": {"description": "Would-be alerts, oldest first", "content": {"application/json": {"schema": {

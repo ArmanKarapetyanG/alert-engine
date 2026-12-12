@@ -22,11 +22,6 @@ if [[ ! -f .env.prod ]]; then
 else
   echo "kept $dir/.env.prod"
 fi
-# The bulk rules API and loadgen authenticate with it (SPEC §11).
-if ! grep -q '^ADMIN_TOKEN=' .env.prod; then
-  echo "ADMIN_TOKEN=$(random)" >> .env.prod
-  echo "added a random ADMIN_TOKEN; read it with: ssh <host> grep ADMIN_TOKEN $dir/.env.prod"
-fi
 { grep -v '^SITE_ADDRESS=' .env 2>/dev/null || true; echo "SITE_ADDRESS=$site"; } > .env.next && mv .env.next .env
 echo "SITE_ADDRESS=$site"
 REMOTE

@@ -10,7 +10,7 @@
 # Then, from the laptop:
 #   1. point HostName of the alert-engine alias in ~/.ssh/config at <ip>
 #      (and ssh-copy-id -i ~/.ssh/alert_engine root@<ip> if the key is not there);
-#   2. task prod:init SITE=<ip>.sslip.io   (new POSTGRES_PASSWORD and ADMIN_TOKEN);
+#   2. task prod:init SITE=<ip>.sslip.io   (a new POSTGRES_PASSWORD);
 #   3. put TD_API_KEY into /opt/alert-engine/.env.prod (from a file, via stdin);
 #   4. task deploy.
 #
