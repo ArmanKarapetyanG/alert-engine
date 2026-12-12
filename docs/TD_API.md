@@ -176,8 +176,10 @@ body, a missing key, an out-of-range index and `null` the same way.
  "status": "ok", "pagination": {"current_page": 1, "per_page": 10}}
 ```
 
-  `id` is the natural key for "once per news item". Order, plan access, and whether the organizers accept press
-  releases as "fresh news from the API": UNVERIFIED, ask.
+  `id` is the natural key for "once per news item". Checked with a real response on 12.12 at 15:19
+  (`symbol=AAPL`, basic plan: `200`): the shape above, `datetime` in RFC 3339 (`2026-12-03T14:57:00Z`), plus
+  `source` and `subjects`. The engine sorts the items itself, so it does not rely on their order. Whether the
+  organizers accept press releases as "fresh news from the API": UNVERIFIED (the task leaves the news rule to us).
 - Analyst: `/recommendations` (100): `meta`, `trends.{current_month, previous_month, 2_months_ago,
   3_months_ago}.{strong_buy, buy, hold, sell, strong_sell}`, `rating`, `status`. `/analyst_ratings/light` (75):
   `meta`, `ratings[].{date, firm, rating_change, rating_current, rating_prior}`, `status`. Also `/price_target`,
