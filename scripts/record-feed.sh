@@ -35,7 +35,7 @@ if [ -n "${SUBSCRIBE+set}" ]; then subscribe=$SUBSCRIBE; fi
 heartbeat='{"action":"heartbeat"}'
 if [ -n "${HEARTBEAT+set}" ]; then heartbeat=$HEARTBEAT; fi
 host=${url#*://}          # scheme://[user@]host[:port][/?#...]
-host=${host%%[/?#]*}
+host=${host%%[/?#\\]*}   # a WebSocket client reads "\" as "/"
 host=${host##*@}
 host=$(printf '%s' "${host%:*}" | tr '[:upper:]' '[:lower:]')
 if [ -n "${TD_KEY_FILE+set}" ]; then
