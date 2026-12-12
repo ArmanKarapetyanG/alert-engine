@@ -52,6 +52,7 @@ func (r *recorder) write(names []string, ticks []tickRecord, sendNs int64) {
 	if r.err != nil {
 		return
 	}
+
 	for i := range ticks {
 		tick := &ticks[i]
 		b := append(r.line[:0], `{"symbol":"`...)
@@ -81,6 +82,7 @@ func (r *recorder) close() error {
 	if r == nil {
 		return nil
 	}
+
 	if err := r.writer.Flush(); err != nil && r.err == nil {
 		r.err = err
 	}

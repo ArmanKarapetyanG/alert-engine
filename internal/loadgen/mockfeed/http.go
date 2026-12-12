@@ -1,11 +1,9 @@
 package mockfeed
 
 import (
-	"bufio"
 	"crypto/subtle"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"time"
 
@@ -22,8 +20,12 @@ func (f *Feed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.serveStatus(w, r)
 		return
 	}
+
 	if !f.authorized(r) {
-		refuseKey(w)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Connection", "close")
+		_, _ = io.WriteString(w, authError)
+
 		return
 	}
 	if status, err := ws.CheckUpgrade(r); err != nil {
@@ -31,19 +33,26 @@ func (f *Feed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !f.registry.reserve() {
-		refuseOverLimit(w)
+		w.Header().Set("Connection", "close")
+		http.Error(w, "too many connections", http.StatusServiceUnavailable)
+
 		return
 	}
+
 	socket, reader, err := ws.Upgrade(w, r)
 	if err != nil {
 		f.registry.release()
 		return
 	}
 	c := newConn(socket, reader)
-	if !f.registry.register(c, f.cfg.Firehose) {
-		refuseStopped(socket, reader)
+	if !f.registry.register(c, f.cfg.Firehose) { // no writer yet: the close frame goes straight to the socket
+		_ = socket.SetWriteDeadline(time.Now().Add(lingerTime))
+		_, _ = socket.Write(ws.AppendClose(nil, ws.CloseGoingAway, stoppedReason))
+		ws.Linger(socket, reader, lingerTime)
+
 		return
 	}
+
 	f.stats.connections.Add(1)
 	go f.writeLoop(c)
 	f.readLoop(c)
@@ -56,6 +65,7 @@ func (f *Feed) serveStatus(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(f.status(time.Now()))
 }
@@ -73,22 +83,4 @@ func (f *Feed) authorized(r *http.Request) bool {
 	}
 
 	return false
-}
-
-func refuseKey(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Connection", "close")
-	_, _ = io.WriteString(w, authError)
-}
-
-func refuseOverLimit(w http.ResponseWriter) {
-	w.Header().Set("Connection", "close")
-	http.Error(w, "too many connections", http.StatusServiceUnavailable)
-}
-
-// refuseStopped writes the close frame straight to the socket: the connection has no writer yet.
-func refuseStopped(socket net.Conn, reader *bufio.Reader) {
-	_ = socket.SetWriteDeadline(time.Now().Add(lingerTime))
-	_, _ = socket.Write(ws.AppendClose(nil, ws.CloseGoingAway, stoppedReason))
-	ws.Linger(socket, reader, lingerTime)
 }

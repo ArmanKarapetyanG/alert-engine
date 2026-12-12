@@ -38,11 +38,14 @@ func (f *Feed) handle(c *conn, msg []byte) {
 		f.stats.ignored.Add(1)
 		return
 	}
+
 	switch m.Action {
 	case "heartbeat":
 		f.reply(c, heartbeatFrame)
 	case "reset":
-		f.reset(c)
+		f.registry.mu.Lock()
+		f.registry.reset(c.slot)
+		f.registry.mu.Unlock()
 	case "subscribe", "unsubscribe":
 		names, ok := parseSymbols(m.Params.Symbols)
 		if !ok {
@@ -64,6 +67,7 @@ func (f *Feed) subscribe(c *conn, names []string) {
 	status := subscribeStatus{Event: "subscribe-status", Status: "ok"}
 	f.registry.mu.Lock()
 	defer f.registry.mu.Unlock()
+
 	for _, name := range names {
 		i, ok := f.universe.lookup(name)
 		if !ok {
@@ -76,6 +80,7 @@ func (f *Feed) subscribe(c *conn, names []string) {
 	if len(status.Fails) > 0 {
 		status.Status = "warning"
 	}
+
 	payload, err := json.Marshal(status)
 	if err != nil { // strings and raw JSON the feed produced: cannot fail
 		panic(err)
@@ -87,6 +92,7 @@ func (f *Feed) subscribe(c *conn, names []string) {
 func (f *Feed) unsubscribe(c *conn, names []string) {
 	f.registry.mu.Lock()
 	defer f.registry.mu.Unlock()
+
 	for _, name := range names {
 		if i, ok := f.universe.lookup(name); ok {
 			f.registry.unsubscribe(c.slot, i)
@@ -94,55 +100,34 @@ func (f *Feed) unsubscribe(c *conn, names []string) {
 	}
 }
 
-func (f *Feed) reset(c *conn) {
-	f.registry.mu.Lock()
-	f.registry.reset(c.slot)
-	f.registry.mu.Unlock()
-}
-
 func parseSymbols(raw json.RawMessage) ([]string, bool) {
 	raw = bytes.TrimSpace(raw)
+
 	var names []string
 	switch {
 	case len(raw) > 0 && raw[0] == '"':
-		names = symbolsFromList(raw)
+		var list string
+		if json.Unmarshal(raw, &list) != nil {
+			return nil, false
+		}
+		for name := range strings.SplitSeq(list, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, name)
+			}
+		}
 	case len(raw) > 0 && raw[0] == '[':
-		names = symbolsFromObjects(raw)
+		var list []struct {
+			Symbol string `json:"symbol"`
+		}
+		if json.Unmarshal(raw, &list) != nil {
+			return nil, false
+		}
+		for _, item := range list {
+			if name := strings.TrimSpace(item.Symbol); name != "" {
+				names = append(names, name)
+			}
+		}
 	}
 
 	return names, len(names) > 0
-}
-
-// symbolsFromList reads the short form, "A,B": a comma-separated string.
-func symbolsFromList(raw json.RawMessage) []string {
-	var list string
-	if json.Unmarshal(raw, &list) != nil {
-		return nil
-	}
-	var names []string
-	for name := range strings.SplitSeq(list, ",") {
-		if name = strings.TrimSpace(name); name != "" {
-			names = append(names, name)
-		}
-	}
-
-	return names
-}
-
-// symbolsFromObjects reads the extended form: [{"symbol": "A", "exchange": ...}].
-func symbolsFromObjects(raw json.RawMessage) []string {
-	var list []struct {
-		Symbol string `json:"symbol"`
-	}
-	if json.Unmarshal(raw, &list) != nil {
-		return nil
-	}
-	var names []string
-	for _, item := range list {
-		if name := strings.TrimSpace(item.Symbol); name != "" {
-			names = append(names, name)
-		}
-	}
-
-	return names
 }

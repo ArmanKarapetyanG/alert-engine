@@ -5,20 +5,17 @@ import "time"
 func (f *Feed) dropLoop(stop <-chan struct{}) {
 	ticker := time.NewTicker(f.cfg.DropConn)
 	defer ticker.Stop()
+
 	for {
 		select {
 		case <-stop:
 			return
 		case <-ticker.C:
-			f.dropAll()
-		}
-	}
-}
-
-func (f *Feed) dropAll() {
-	for _, c := range f.registry.snapshot() {
-		if f.drop(c) {
-			f.stats.drops.Add(1)
+			for _, c := range f.registry.snapshot() {
+				if f.drop(c) {
+					f.stats.drops.Add(1)
+				}
+			}
 		}
 	}
 }
@@ -44,6 +41,7 @@ func (f *Feed) stallLeft(now time.Time) time.Duration {
 	if f.cfg.Stall <= 0 || f.stopping.Load() {
 		return 0
 	}
+
 	elapsed := now.Sub(f.start)
 	if elapsed < f.cfg.StallEvery || elapsed%f.cfg.StallEvery >= f.cfg.Stall {
 		return 0

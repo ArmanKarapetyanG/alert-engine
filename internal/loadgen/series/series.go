@@ -62,9 +62,11 @@ func (s *Series) Next() (k int64, text []byte, price float64) {
 	if s.sent >= MaxTicks {
 		panic("series: Next on an exhausted series")
 	}
+
 	k = s.sent
 	text = AppendText(s.text[:0], s.cents, k)
 	price = Value(s.cents, k)
+
 	s.sent++
 	s.cents = step(s.cents, s.volatility, s.rng.NormFloat64())
 
@@ -81,6 +83,7 @@ func (s *Series) Exhausted() bool { return s.sent >= MaxTicks }
 func First(seed int64, i int, volatility float64, n int64) []Tick {
 	n = max(0, min(n, MaxTicks))
 	s := New(seed, i, volatility)
+
 	ticks := make([]Tick, 0, n)
 	for range n {
 		k, text, price := s.Next()
@@ -96,6 +99,7 @@ func AppendText(dst []byte, cents, k int64) []byte {
 	dst = strconv.AppendInt(dst, cents/100, 10)
 	c := cents % 100
 	dst = append(dst, '.', byte('0'+c/10), byte('0'+c%10))
+
 	var digits [tickDigits]byte
 	for j := tickDigits - 1; j >= 0; j-- {
 		digits[j] = byte('0' + k%10)

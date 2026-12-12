@@ -10,11 +10,6 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-const (
-	formatJSON    = "json"
-	formatConsole = "console"
-)
-
 // Field aliases zap's field so call sites depend on this package only.
 type Field = zap.Field
 
@@ -44,32 +39,28 @@ func New(format, level string) (*Logger, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse log level: %w", err)
 	}
-	cfg, err := baseConfig(format)
-	if err != nil {
-		return nil, err
+
+	var cfg zap.Config
+	switch format {
+	case "", "json":
+		cfg = zap.NewProductionConfig()
+	case "console":
+		cfg = zap.NewDevelopmentConfig()
+	default:
+		return nil, fmt.Errorf("unsupported log format %q", format)
 	}
 	cfg.Level = zap.NewAtomicLevelAt(minLevel)
 	// Without sampling no record is dropped, however often it repeats.
 	cfg.Sampling = nil
 	cfg.EncoderConfig.TimeKey = "time"
 	cfg.EncoderConfig.EncodeTime = zapcore.RFC3339NanoTimeEncoder
+
 	built, err := cfg.Build(zap.AddCallerSkip(1))
 	if err != nil {
 		return nil, err
 	}
 
 	return &Logger{zap: built}, nil
-}
-
-func baseConfig(format string) (zap.Config, error) {
-	switch format {
-	case "", formatJSON:
-		return zap.NewProductionConfig(), nil
-	case formatConsole:
-		return zap.NewDevelopmentConfig(), nil
-	default:
-		return zap.Config{}, fmt.Errorf("unsupported log format %q", format)
-	}
 }
 
 // Noop returns a logger that discards everything.

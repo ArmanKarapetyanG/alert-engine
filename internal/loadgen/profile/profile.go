@@ -39,10 +39,12 @@ func Parse(text string) (Profile, error) {
 	if text == "" {
 		return Profile{}, nil
 	}
+
 	parts := strings.Split(text, ",")
 	if len(parts) > MaxSegments {
 		return Profile{}, fmt.Errorf("profile: %d segments, at most %d", len(parts), MaxSegments)
 	}
+
 	p := Profile{segments: make([]Segment, 0, len(parts)), text: text}
 	for i, part := range parts {
 		segment, err := parseSegment(strings.TrimSpace(part))
@@ -64,40 +66,25 @@ func parseSegment(text string) (Segment, error) {
 	if !ok {
 		return Segment{}, errors.New("want <duration>@<multiplier>")
 	}
-	duration, err := parseDuration(strings.TrimSpace(durationText))
+
+	duration, err := time.ParseDuration(strings.TrimSpace(durationText))
 	if err != nil {
 		return Segment{}, err
 	}
-	multiplier, err := parseMultiplier(strings.TrimSpace(multiplierText))
-	if err != nil {
-		return Segment{}, err
+	if duration <= 0 {
+		return Segment{}, errors.New("duration must be positive")
+	}
+
+	multiplierText = strings.TrimSpace(multiplierText)
+	multiplier, err := strconv.ParseFloat(strings.TrimSuffix(multiplierText, "x"), 64)
+	if err != nil || math.IsNaN(multiplier) || math.IsInf(multiplier, 0) {
+		return Segment{}, fmt.Errorf("bad multiplier %q", multiplierText)
+	}
+	if multiplier < 0 || multiplier > MaxMultiplier {
+		return Segment{}, fmt.Errorf("multiplier %v outside [0, %d]", multiplier, MaxMultiplier)
 	}
 
 	return Segment{Duration: duration, Multiplier: multiplier}, nil
-}
-
-func parseDuration(text string) (time.Duration, error) {
-	duration, err := time.ParseDuration(text)
-	if err != nil {
-		return 0, err
-	}
-	if duration <= 0 {
-		return 0, errors.New("duration must be positive")
-	}
-
-	return duration, nil
-}
-
-func parseMultiplier(text string) (float64, error) {
-	multiplier, err := strconv.ParseFloat(strings.TrimSuffix(text, "x"), 64)
-	if err != nil || math.IsNaN(multiplier) || math.IsInf(multiplier, 0) {
-		return 0, fmt.Errorf("bad multiplier %q", text)
-	}
-	if multiplier < 0 || multiplier > MaxMultiplier {
-		return 0, fmt.Errorf("multiplier %v outside [0, %d]", multiplier, MaxMultiplier)
-	}
-
-	return multiplier, nil
 }
 
 // Integral is the multiplier integrated over the first elapsed of the run, in
@@ -109,6 +96,7 @@ func (p Profile) Integral(elapsed time.Duration) float64 {
 	if len(p.segments) == 0 {
 		return elapsed.Seconds()
 	}
+
 	cycles := elapsed / p.period
 	rest := elapsed - cycles*p.period
 	var cycleArea, restArea float64
@@ -127,10 +115,12 @@ func (p Profile) At(elapsed time.Duration) float64 {
 	if len(p.segments) == 0 {
 		return 1
 	}
+
 	t := elapsed % p.period
 	if t < 0 {
 		t += p.period
 	}
+
 	for _, s := range p.segments {
 		if t < s.Duration {
 			return s.Multiplier
@@ -146,6 +136,7 @@ func (p Profile) Max() float64 {
 	if len(p.segments) == 0 {
 		return 1
 	}
+
 	peak := 0.0
 	for _, s := range p.segments {
 		peak = max(peak, s.Multiplier)

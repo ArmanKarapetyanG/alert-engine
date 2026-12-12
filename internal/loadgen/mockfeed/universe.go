@@ -56,6 +56,7 @@ func (u *universe) entry(i int) json.RawMessage {
 	if raw, ok := u.entries[name]; ok {
 		return raw
 	}
+
 	e := symbolEntry{Symbol: name, Exchange: "SIM", Type: "SYNTHETIC"}
 	if u.byName != nil {
 		e.Exchange, e.Type = "REPLAY", "REPLAY"

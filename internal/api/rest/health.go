@@ -8,14 +8,6 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/logx"
 )
 
-const (
-	statusOK       = "ok"
-	statusDegraded = "degraded"
-
-	checkOK          = "ok"
-	checkUnavailable = "unavailable"
-)
-
 type healthBody struct {
 	Status        string            `json:"status"`
 	Version       string            `json:"version"`
@@ -30,7 +22,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	body := healthBody{
-		Status:        statusOK,
+		Status:        "ok",
 		Version:       s.cfg.Version,
 		StartedAt:     s.started.UTC(),
 		UptimeSeconds: int64(time.Since(s.started).Seconds()),
@@ -38,26 +30,19 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		Checks:        make(map[string]string, len(s.checks)),
 	}
 	code := http.StatusOK
-	if !s.runChecks(ctx, body.Checks) {
-		body.Status = statusDegraded
-		code = http.StatusServiceUnavailable
-	}
-	writeJSON(w, code, body)
-}
 
-// runChecks sends the error of a failed check to the log only: the endpoint is public.
-func (s *Server) runChecks(ctx context.Context, outcomes map[string]string) bool {
-	healthy := true
 	for name, check := range s.checks {
 		if err := check(ctx); err != nil {
+			// The error goes to the log only: the endpoint is public.
 			s.logger.Warn("health check failed", logx.String("check", name), logx.Error(err))
-			outcomes[name] = checkUnavailable
-			healthy = false
+			body.Checks[name] = "unavailable"
+			body.Status = "degraded"
+			code = http.StatusServiceUnavailable
 
 			continue
 		}
-		outcomes[name] = checkOK
+		body.Checks[name] = "ok"
 	}
 
-	return healthy
+	writeJSON(w, code, body)
 }

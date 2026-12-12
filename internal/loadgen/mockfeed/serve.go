@@ -21,37 +21,16 @@ const (
 // Serve accepts connections on listener until ctx ends, then closes every client and returns the summary.
 // The error reports a failed listener or record file.
 func (f *Feed) Serve(ctx context.Context, listener net.Listener) (Summary, error) {
-	server := f.httpServer()
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
-	stop := make(chan struct{})
-	background := f.startBackground(stop)
-
-	var err error
-	select {
-	case <-ctx.Done():
-	case err = <-served:
-	}
-	f.shutdown(server, stop, background)
-
-	summary := f.summary(time.Now())
-	if closeErr := f.recorder.close(); closeErr != nil {
-		err = errors.Join(err, fmt.Errorf("record: %w", closeErr))
-	}
-
-	return summary, err
-}
-
-func (f *Feed) httpServer() *http.Server {
-	return &http.Server{
+	server := &http.Server{
 		Handler:           f,
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		IdleTimeout:       f.httpIdleTimeout, // without it a keep-alive connection idles forever
 		ErrorLog:          log.New(f.log, "feed: http: ", 0),
 	}
-}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
 
-func (f *Feed) startBackground(stop <-chan struct{}) *sync.WaitGroup {
+	stop := make(chan struct{})
 	var background sync.WaitGroup
 	background.Go(func() { f.pump.run(stop) })
 	if f.cfg.DropConn > 0 {
@@ -61,30 +40,36 @@ func (f *Feed) startBackground(stop <-chan struct{}) *sync.WaitGroup {
 		background.Go(func() { f.statusLoop(stop) })
 	}
 
-	return &background
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-served:
+	}
+	f.shutdown(server, stop, &background)
+
+	summary := f.summary(time.Now())
+	if closeErr := f.recorder.close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("record: %w", closeErr))
+	}
+
+	return summary, err
 }
 
 // shutdown stops the ticks before the close frames, so everything counted in the summary goes out first.
 func (f *Feed) shutdown(server *http.Server, stop chan struct{}, background *sync.WaitGroup) {
 	conns := f.registry.close()
-	stopHTTP(server)
+	ctx, cancel := context.WithTimeout(context.Background(), lingerTime)
+	_ = server.Shutdown(ctx) // does not wait for hijacked connections: they are the feed's own
+	cancel()
+
 	close(stop)
 	background.Wait()
+
 	f.stopping.Store(true)
 	for _, c := range conns {
 		c.goAway()
 	}
-	f.awaitClients()
-}
 
-// stopHTTP does not wait for hijacked connections: they are the feed's own.
-func stopHTTP(server *http.Server) {
-	ctx, cancel := context.WithTimeout(context.Background(), lingerTime)
-	defer cancel()
-	_ = server.Shutdown(ctx)
-}
-
-func (f *Feed) awaitClients() {
 	gone := make(chan struct{})
 	go func() {
 		f.registry.conns.Wait()

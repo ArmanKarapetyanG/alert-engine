@@ -43,11 +43,22 @@ type Status struct {
 
 func (f *Feed) status(now time.Time) Status {
 	conns, symbols := f.registry.usage()
-	actual, mean := f.intervalRates(now)
 	stats := &f.stats
 
+	actual := math.Float64frombits(stats.actualRate.Load())
+	mean := math.Float64frombits(stats.meanTarget.Load())
+	if f.cfg.StatusEvery == 0 {
+		actual = perSecond(float64(stats.sent.Load()), now.Sub(f.start))
+		mean = f.pump.meanTarget(f.start, now)
+	}
+
+	mode := "synthetic"
+	if f.cfg.ReplayPath != "" {
+		mode = "replay"
+	}
+
 	return Status{
-		Mode:              f.mode(),
+		Mode:              mode,
 		UptimeSeconds:     now.Sub(f.start).Seconds(),
 		TargetRate:        f.pump.target(now),
 		TargetRateMean:    mean,
@@ -69,25 +80,11 @@ func (f *Feed) status(now time.Time) Status {
 	}
 }
 
-func (f *Feed) intervalRates(now time.Time) (actual, mean float64) {
-	if f.cfg.StatusEvery == 0 {
-		return perSecond(float64(f.stats.sent.Load()), now.Sub(f.start)), f.pump.meanTarget(f.start, now)
-	}
-
-	return math.Float64frombits(f.stats.actualRate.Load()), math.Float64frombits(f.stats.meanTarget.Load())
-}
-
-func (f *Feed) mode() string {
-	if f.cfg.ReplayPath != "" {
-		return "replay"
-	}
-
-	return "synthetic"
-}
-
+// statusLoop uses means over the interval since the last line: with a profile, the instant rate belongs to another phase.
 func (f *Feed) statusLoop(stop <-chan struct{}) {
 	ticker := time.NewTicker(f.cfg.StatusEvery)
 	defer ticker.Stop()
+
 	last, lastSent := time.Now(), f.stats.sent.Load()
 	for {
 		select {
@@ -95,21 +92,17 @@ func (f *Feed) statusLoop(stop <-chan struct{}) {
 			return
 		case now := <-ticker.C:
 			sent := f.stats.sent.Load()
-			f.reportInterval(last, now, sent-lastSent)
+			actual := float64(sent-lastSent) / now.Sub(last).Seconds()
+			target := f.pump.meanTarget(last, now)
+			f.stats.actualRate.Store(math.Float64bits(actual))
+			f.stats.meanTarget.Store(math.Float64bits(target))
+
+			s := f.status(now)
+			fmt.Fprintf(f.log, "feed: target %.0f/s actual %.0f/s conns %d subscribed %d behind %d skipped %d dup %d late %d drops %d%s\n",
+				target, actual, s.ActiveConnections, s.SubscribedSymbols, s.Behind, s.Skipped, s.Dup, s.Late, s.Drops, stalledMark(s.Stalled))
 			last, lastSent = now, sent
 		}
 	}
-}
-
-// reportInterval uses means over [from, to]: with a profile, the instant rate belongs to another phase.
-func (f *Feed) reportInterval(from, to time.Time, sent uint64) {
-	actual := float64(sent) / to.Sub(from).Seconds()
-	target := f.pump.meanTarget(from, to)
-	f.stats.actualRate.Store(math.Float64bits(actual))
-	f.stats.meanTarget.Store(math.Float64bits(target))
-	s := f.status(to)
-	fmt.Fprintf(f.log, "feed: target %.0f/s actual %.0f/s conns %d subscribed %d behind %d skipped %d dup %d late %d drops %d%s\n",
-		target, actual, s.ActiveConnections, s.SubscribedSymbols, s.Behind, s.Skipped, s.Dup, s.Late, s.Drops, stalledMark(s.Stalled))
 }
 
 func stalledMark(stalled bool) string {

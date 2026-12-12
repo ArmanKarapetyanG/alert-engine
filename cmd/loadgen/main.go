@@ -8,13 +8,6 @@ import (
 	"os"
 )
 
-const (
-	exitOK             = 0
-	exitFailure        = 1
-	exitUsage          = 2
-	exitNotImplemented = 3
-)
-
 const usage = `usage: loadgen <feed|rules|verify|run> [flags]
 
   feed    mock WebSocket feed in the Twelve Data protocol
@@ -29,16 +22,17 @@ func main() {
 func run(args []string, getenv func(string) string, stderr io.Writer) int {
 	if len(args) < 1 {
 		fmt.Fprintln(stderr, usage)
-		return exitUsage
+		return 2
 	}
+
 	switch args[0] {
 	case "feed":
 		return feed(args[1:], getenv, stderr)
 	case "rules", "verify", "run":
 		fmt.Fprintf(stderr, "loadgen %s: not implemented yet\n", args[0])
-		return exitNotImplemented
+		return 3
 	default:
 		fmt.Fprintln(stderr, usage)
-		return exitUsage
+		return 2
 	}
 }

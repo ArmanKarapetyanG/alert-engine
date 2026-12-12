@@ -59,6 +59,7 @@ func (f *Feed) summary(end time.Time) Summary {
 		Stalls:          f.stalls(end),
 		Replay:          f.cfg.ReplayPath,
 	}
+
 	if summary.Replay != "" { // no walk: no prefix, and the pace is the recording's
 		summary.Prefix, summary.Rate = "", f.pump.target(f.start)
 	}

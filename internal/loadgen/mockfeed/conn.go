@@ -71,6 +71,7 @@ func (f *Feed) readLoop(c *conn) {
 		<-c.done
 		f.registry.unregister(c)
 	}()
+
 	frames := ws.NewReader(c.reader, f.cfg.MaxMessage)
 	for {
 		op, payload, err := frames.Next()
@@ -124,12 +125,14 @@ func (f *Feed) reply(c *conn, frame []byte) {
 // bytes do not turn the close into a reset that destroys the frame.
 func (c *conn) close(code uint16, reason string, linger bool) {
 	c.finish(endClose, ws.AppendClose(nil, code, reason), time.Now().Add(lingerTime))
+
 	timer := time.NewTimer(lingerTime)
 	select {
 	case <-c.done:
 	case <-timer.C: // a stall holds the writer
 	}
 	timer.Stop()
+
 	if linger && c.alive() {
 		ws.Linger(c.socket, c.reader, lingerTime)
 	}

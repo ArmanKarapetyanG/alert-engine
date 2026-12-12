@@ -34,7 +34,12 @@ func New(cfg *config.AppConfig, logger *logx.Logger, diagnostics *diag.Server) (
 	diagnostics.RegisterReady(postgresName, pool.Ping)
 
 	checks := map[string]rest.Check{postgresName: pool.Ping}
-	api := rest.New(restConfig(cfg), logger.Named("http"), web.Files, checks)
+	api := rest.New(rest.Config{
+		Version:            buildinfo.Version,
+		HealthCheckTimeout: cfg.Runtime.HealthCheckTimeout,
+		StreamWriteTimeout: cfg.HTTP.StreamWriteTimeout,
+		MaxStreams:         cfg.HTTP.MaxStreams,
+	}, logger.Named("http"), web.Files, checks)
 	server := newHTTPServer(cfg.HTTP, api.Handler())
 	server.RegisterOnShutdown(api.CloseStreams)
 
@@ -44,15 +49,6 @@ func New(cfg *config.AppConfig, logger *logx.Logger, diagnostics *diag.Server) (
 	}, nil
 }
 
-func restConfig(cfg *config.AppConfig) rest.Config {
-	return rest.Config{
-		Version:            buildinfo.Version,
-		HealthCheckTimeout: cfg.Runtime.HealthCheckTimeout,
-		StreamWriteTimeout: cfg.HTTP.StreamWriteTimeout,
-		MaxStreams:         cfg.HTTP.MaxStreams,
-	}
-}
-
 func postgresComponent(pool *pgxpool.Pool, logger *logx.Logger) lifecycle.Component {
 	return lifecycle.Component{
 		Name: postgresName,
@@ -60,6 +56,7 @@ func postgresComponent(pool *pgxpool.Pool, logger *logx.Logger) lifecycle.Compon
 			if err := waitReachable(ctx, pool); err != nil {
 				return err
 			}
+
 			applied, err := postgres.Migrate(ctx, pool, migrations.Files)
 			if err != nil {
 				return fmt.Errorf("migrate: %w", err)

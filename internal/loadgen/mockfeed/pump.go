@@ -61,6 +61,7 @@ func newSynthPump(f *Feed) *synthPump {
 		frame:       make([]byte, ws.Reserve, frameCap),
 		lateFrame:   make([]byte, ws.Reserve, frameCap),
 	}
+
 	for i := range p.symbols {
 		p.symbols[i] = synthSymbol{
 			walk: series.New(cfg.Seed, i, cfg.Volatility),
@@ -78,6 +79,7 @@ func newSynthPump(f *Feed) *synthPump {
 func (p *synthPump) run(stop <-chan struct{}) {
 	ticker := time.NewTicker(wakeInterval)
 	defer ticker.Stop()
+
 	last := time.Now()
 	for {
 		select {
@@ -86,6 +88,7 @@ func (p *synthPump) run(stop <-chan struct{}) {
 		case <-ticker.C:
 		case <-p.feed.room:
 		}
+
 		now := time.Now()
 		dt := now.Sub(last)
 		last = now
@@ -93,6 +96,7 @@ func (p *synthPump) run(stop <-chan struct{}) {
 			p.credit = 0 // nothing is owed while nobody listens
 			continue
 		}
+
 		p.accrue(dt, now)
 		for p.credit >= 1 {
 			n := min(int(p.credit), maxBatchTicks)
@@ -105,9 +109,11 @@ func (p *synthPump) run(stop <-chan struct{}) {
 				p.credit = 0 // no subscribed symbol can tick: nothing is owed
 				break
 			}
+
 			now = time.Now() // building the batch took time: it is owed too
 			p.accrue(now.Sub(last), now)
 			last = now
+
 			select {
 			case <-stop:
 				return
@@ -133,6 +139,7 @@ func (p *synthPump) batch(n int, now time.Time) (int, bool) {
 	if p.feed.stalled(now) {
 		return 0, false
 	}
+
 	ts := now.Unix() / p.stepSeconds * p.stepSeconds
 	p.registry.mu.Lock()
 	p.yielded = false
@@ -155,10 +162,12 @@ func (p *synthPump) batch(n int, now time.Time) (int, bool) {
 	}
 	p.release()
 	p.registry.mu.Unlock()
+
 	if p.feed.recorder != nil && len(p.recorded) > 0 {
 		p.feed.recorder.write(p.feed.universe.names, p.recorded, time.Now().UnixNano())
 		p.recorded = p.recorded[:0]
 	}
+
 	p.sent += uint64(sent)
 	if owed > 0 {
 		p.behind += float64(owed)
@@ -174,16 +183,19 @@ func (p *synthPump) tick(i int, symbol *synthSymbol, ts int64) bool {
 	if !p.pick(i) {
 		return false
 	}
+
 	k, text, _ := symbol.walk.Next()
 	if k+1 == p.maxTicks {
 		p.exhausted++
 	}
+
 	frame := build(&p.frame, symbol.head, ts, text)
 	p.send(frame)
 	if p.feed.cfg.Dup > 0 && p.dirty.Float64() < p.feed.cfg.Dup {
 		p.send(frame)
 		p.dups++
 	}
+
 	if p.history != nil {
 		h := &p.history[i]
 		h[k&historyMask].size = uint8(copy(h[k&historyMask].text[:], text))
@@ -195,6 +207,7 @@ func (p *synthPump) tick(i int, symbol *synthSymbol, ts int64) bool {
 			}
 		}
 	}
+
 	p.skipped += uint64(p.missed)
 	if p.feed.recorder != nil {
 		record := tickRecord{symbol: int32(i), ts: ts}

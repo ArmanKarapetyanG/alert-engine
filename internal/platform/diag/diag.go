@@ -45,16 +45,10 @@ func (s *Server) RegisterReady(name string, check Check) {
 
 // HTTP returns the server for the process lifecycle; it has no write timeout, so CPU profiles run in full.
 func (s *Server) HTTP() *http.Server {
-	return &http.Server{
-		Addr:              fmt.Sprintf(":%d", s.port),
-		Handler:           s.routes(),
-		ReadHeaderTimeout: readHeaderTimeout,
-	}
-}
-
-func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /live", live)
+	mux.HandleFunc("GET /live", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("GET /ready", s.ready)
 	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.HandleFunc("GET /debug/pprof/", pprof.Index)
@@ -64,16 +58,17 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
 
-	return mux
-}
-
-func live(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusOK)
+	return &http.Server{
+		Addr:              fmt.Sprintf(":%d", s.port),
+		Handler:           mux,
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.checkTimeout)
 	defer cancel()
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for name, check := range s.checks {

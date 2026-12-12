@@ -72,6 +72,7 @@ func AppendClose(dst []byte, code uint16, reason string) []byte {
 	if len(reason) > maxReasonSize {
 		reason = reason[:maxReasonSize]
 	}
+
 	dst = AppendHeader(dst, OpClose, closeCodeSize+len(reason))
 	dst = binary.BigEndian.AppendUint16(dst, code)
 

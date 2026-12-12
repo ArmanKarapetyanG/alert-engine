@@ -36,37 +36,29 @@ func (c Config) Validate() error {
 
 // New creates a lazy pool; it does not wait for a connection.
 func New(cfg Config) (*pgxpool.Pool, error) {
-	poolConfig, err := pgxpool.ParseConfig(cfg.connString())
+	target := url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(cfg.User, cfg.Password),
+		Host:   net.JoinHostPort(cfg.Host, cfg.Port),
+		Path:   "/" + cfg.Database,
+	}
+	if cfg.SSLMode != "" {
+		target.RawQuery = url.Values{"sslmode": {cfg.SSLMode}}.Encode()
+	}
+
+	poolConfig, err := pgxpool.ParseConfig(target.String())
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
-	cfg.applyLimits(poolConfig)
+	if cfg.MaxOpenConns > 0 {
+		poolConfig.MaxConns = int32(cfg.MaxOpenConns) //nolint:gosec // Bounded by configuration validation.
+	}
+	if cfg.ConnMaxLifeTime > 0 {
+		poolConfig.MaxConnLifetime = cfg.ConnMaxLifeTime
+	}
+	if cfg.ConnMaxIdleTime > 0 {
+		poolConfig.MaxConnIdleTime = cfg.ConnMaxIdleTime
+	}
 
 	return pgxpool.NewWithConfig(context.Background(), poolConfig)
-}
-
-func (c Config) connString() string {
-	target := url.URL{
-		Scheme: "postgres",
-		User:   url.UserPassword(c.User, c.Password),
-		Host:   net.JoinHostPort(c.Host, c.Port),
-		Path:   "/" + c.Database,
-	}
-	if c.SSLMode != "" {
-		target.RawQuery = url.Values{"sslmode": {c.SSLMode}}.Encode()
-	}
-
-	return target.String()
-}
-
-func (c Config) applyLimits(poolConfig *pgxpool.Config) {
-	if c.MaxOpenConns > 0 {
-		poolConfig.MaxConns = int32(c.MaxOpenConns) //nolint:gosec // Bounded by configuration validation.
-	}
-	if c.ConnMaxLifeTime > 0 {
-		poolConfig.MaxConnLifetime = c.ConnMaxLifeTime
-	}
-	if c.ConnMaxIdleTime > 0 {
-		poolConfig.MaxConnIdleTime = c.ConnMaxIdleTime
-	}
 }

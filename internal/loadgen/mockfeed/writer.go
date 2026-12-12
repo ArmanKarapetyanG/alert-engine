@@ -23,6 +23,7 @@ func (f *Feed) writeQueued(c *conn) bool {
 		if !f.sitOutStall(c) {
 			return false
 		}
+
 		c.mu.Lock()
 		if c.dead {
 			c.mu.Unlock()
@@ -44,12 +45,14 @@ func (f *Feed) writeQueued(c *conn) bool {
 			default:
 			}
 		}
+
 		deadline := time.Now().Add(f.writeTimeout)
 		if !c.deadline.IsZero() && c.deadline.Before(deadline) {
 			deadline = c.deadline
 		}
 		err := c.socket.SetWriteDeadline(deadline)
 		c.mu.Unlock()
+
 		if err == nil {
 			_, err = c.writer.Write(buf)
 		}

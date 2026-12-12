@@ -82,6 +82,7 @@ func (s *Server) limitStreams(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		defer s.streams.Add(-1)
+
 		next(w, r)
 	}
 }

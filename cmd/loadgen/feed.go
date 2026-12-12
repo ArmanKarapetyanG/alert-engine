@@ -20,56 +20,35 @@ var syntheticOnlyFlags = []string{"symbols", "prefix", "rate", "profile", "volat
 func feed(args []string, getenv func(string) string, stderr io.Writer) int {
 	cfg, err := parseFeed(args, getenv, stderr)
 	if errors.Is(err, flag.ErrHelp) {
-		return exitOK
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "loadgen feed: %v\n", err)
-		return exitUsage
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if err = mockfeed.Run(ctx, cfg); err != nil {
-		fmt.Fprintf(stderr, "loadgen feed: %v\n", err)
-		return exitFailure
+		return 2
 	}
 
-	return exitOK
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if err = mockfeed.Run(ctx, cfg); err != nil {
+		fmt.Fprintf(stderr, "loadgen feed: %v\n", err)
+		return 1
+	}
+
+	return 0
 }
 
 func parseFeed(args []string, getenv func(string) string, out io.Writer) (mockfeed.Config, error) {
 	cfg := mockfeed.Defaults()
 	cfg.Log = out
-	fs, profileText := feedFlags(&cfg, out)
-	if err := fs.Parse(args); err != nil {
-		return cfg, err
-	}
-	if fs.NArg() > 0 {
-		return cfg, fmt.Errorf("unexpected argument %q", fs.Arg(0))
-	}
-	set := flagsSet(fs)
-	if err := applyEnv(&cfg, getenv, set); err != nil {
-		return cfg, err
-	}
-	p, err := profile.Parse(*profileText)
-	if err != nil {
-		return cfg, err
-	}
-	cfg.Profile = p
-	if err = checkReplayFlags(set); err != nil {
-		return cfg, err
-	}
 
-	return cfg, cfg.Validate()
-}
-
-func feedFlags(cfg *mockfeed.Config, out io.Writer) (fs *flag.FlagSet, profileText *string) {
-	fs = flag.NewFlagSet("loadgen feed", flag.ContinueOnError)
+	fs := flag.NewFlagSet("loadgen feed", flag.ContinueOnError)
 	fs.SetOutput(out)
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "address to listen on")
 	fs.IntVar(&cfg.Symbols, "symbols", cfg.Symbols, "number of synthetic symbols")
 	fs.StringVar(&cfg.Prefix, "prefix", cfg.Prefix, "symbol name prefix")
 	fs.Float64Var(&cfg.Rate, "rate", cfg.Rate, "base ticks per second across all subscribed symbols (env RATE if the flag is absent)")
-	profileText = fs.String("profile", "", `rate multiplier schedule, e.g. "30s@1x,10s@50x"; empty is constant`)
+	profileText := fs.String("profile", "", `rate multiplier schedule, e.g. "30s@1x,10s@50x"; empty is constant`)
 	fs.DurationVar(&cfg.Duration, "duration", 0, "run time; 0 runs until SIGINT/SIGTERM (env DURATION if the flag is absent)")
 	fs.Int64Var(&cfg.Seed, "seed", cfg.Seed, "seed of the price walks and of --dup/--late")
 	fs.Float64Var(&cfg.Volatility, "volatility", cfg.Volatility, "standard deviation of a step, relative to the price")
@@ -87,46 +66,45 @@ func feedFlags(cfg *mockfeed.Config, out io.Writer) (fs *flag.FlagSet, profileTe
 	fs.StringVar(&cfg.RecordPath, "record", "", "write a JSON line per canonical tick to this file")
 	fs.StringVar(&cfg.ReplayPath, "replay", "", "replay the price frames of a recording instead of the synthetic walk")
 	fs.Float64Var(&cfg.Speed, "speed", cfg.Speed, "replay speed: recorded gaps are divided by it")
+	if err := fs.Parse(args); err != nil {
+		return cfg, err
+	}
+	if fs.NArg() > 0 {
+		return cfg, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
 
-	return fs, profileText
-}
-
-func flagsSet(fs *flag.FlagSet) map[string]bool {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
-	return set
-}
-
-// A replay keeps the pace of its recording, so RATE does not apply to it.
-func applyEnv(cfg *mockfeed.Config, getenv func(string) string, set map[string]bool) error {
+	// A replay keeps the pace of its recording, so RATE does not apply to it.
 	if v := getenv("RATE"); v != "" && !set["rate"] && !set["replay"] {
 		rate, err := strconv.ParseFloat(v, 64)
 		if err != nil {
-			return fmt.Errorf("RATE=%q: %w", v, err)
+			return cfg, fmt.Errorf("RATE=%q: %w", v, err)
 		}
 		cfg.Rate = rate
 	}
 	if v := getenv("DURATION"); v != "" && !set["duration"] {
 		d, err := time.ParseDuration(v)
 		if err != nil {
-			return fmt.Errorf("DURATION=%q: %w", v, err)
+			return cfg, fmt.Errorf("DURATION=%q: %w", v, err)
 		}
 		cfg.Duration = d
 	}
 
-	return nil
-}
-
-func checkReplayFlags(set map[string]bool) error {
-	if !set["replay"] {
-		return nil
+	p, err := profile.Parse(*profileText)
+	if err != nil {
+		return cfg, err
 	}
-	for _, name := range syntheticOnlyFlags {
-		if set[name] {
-			return fmt.Errorf("--%s does not apply to --replay", name)
+	cfg.Profile = p
+
+	if set["replay"] {
+		for _, name := range syntheticOnlyFlags {
+			if set[name] {
+				return cfg, fmt.Errorf("--%s does not apply to --replay", name)
+			}
 		}
 	}
 
-	return nil
+	return cfg, cfg.Validate()
 }

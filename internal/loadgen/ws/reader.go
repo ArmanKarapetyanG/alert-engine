@@ -58,22 +58,41 @@ func (r *Reader) Next() (byte, []byte, error) {
 		if err != nil {
 			return 0, nil, err
 		}
+
 		switch h.op {
 		case OpClose, OpPing, OpPong:
 			payload, err := r.readControl(h)
 			return h.op, payload, err
 		case OpText, OpBinary:
-			err = r.startMessage(h)
+			if r.messageOp != 0 {
+				return 0, nil, violation("new message inside a fragmented one")
+			}
+			r.message = r.message[:0]
+			if err = r.appendPayload(h); err != nil {
+				return 0, nil, err
+			}
+			r.messageOp = h.op
 		case OpContinuation:
-			err = r.continueMessage(h)
+			if r.messageOp == 0 {
+				return 0, nil, violation("continuation frame without a message")
+			}
+			if err = r.appendPayload(h); err != nil {
+				return 0, nil, err
+			}
 		default:
-			err = violation(fmt.Sprintf("reserved opcode %#x", h.op))
+			return 0, nil, violation(fmt.Sprintf("reserved opcode %#x", h.op))
 		}
-		if err != nil {
-			return 0, nil, err
-		}
+
+		// UTF-8 (RFC 6455 §8.1) is checked once the message is whole, because a
+		// character may straddle two fragments.
 		if h.fin {
-			return r.finishMessage()
+			op := r.messageOp
+			r.messageOp = 0
+			if op == OpText && !utf8.Valid(r.message) {
+				return 0, nil, &ProtocolError{Code: CloseInvalidPayload, Reason: "text message is not valid UTF-8"}
+			}
+
+			return op, r.message, nil
 		}
 	}
 }
@@ -90,6 +109,7 @@ func (r *Reader) readHeader() (frameHeader, error) {
 	if b1&maskBit == 0 {
 		return h, violation("unmasked client frame")
 	}
+
 	h.fin, h.op = b0&finBit != 0, b0&opcodeBits
 	switch n := b1 & lengthBits; n {
 	case length16:
@@ -107,6 +127,7 @@ func (r *Reader) readHeader() (frameHeader, error) {
 	default:
 		h.length = uint64(n)
 	}
+
 	_, err := io.ReadFull(r.src, h.maskKey[:])
 
 	return h, err
@@ -122,55 +143,24 @@ func (r *Reader) readControl(h frameHeader) ([]byte, error) {
 	if h.op == OpClose && h.length == 1 {
 		return nil, violation("close frame with a 1-byte payload")
 	}
+
 	payload := r.controlBuf[:h.length]
 	if _, err := io.ReadFull(r.src, payload); err != nil {
 		return nil, err
 	}
 	unmask(payload, h.maskKey)
-	if h.op == OpClose {
-		if err := checkClosePayload(payload); err != nil {
-			return nil, err
+
+	// A status code nobody may send is refused rather than echoed in the answer.
+	if code, ok := CloseCode(payload); h.op == OpClose && ok {
+		if !ValidCloseCode(code) {
+			return nil, violation(fmt.Sprintf("close code %d may not be sent", code))
+		}
+		if !utf8.Valid(payload[closeCodeSize:]) {
+			return nil, &ProtocolError{Code: CloseInvalidPayload, Reason: "close reason is not valid UTF-8"}
 		}
 	}
 
 	return payload, nil
-}
-
-// A status code nobody may send is refused rather than echoed in the answer.
-func checkClosePayload(payload []byte) error {
-	code, ok := CloseCode(payload)
-	if !ok {
-		return nil
-	}
-	if !ValidCloseCode(code) {
-		return violation(fmt.Sprintf("close code %d may not be sent", code))
-	}
-	if !utf8.Valid(payload[closeCodeSize:]) {
-		return &ProtocolError{Code: CloseInvalidPayload, Reason: "close reason is not valid UTF-8"}
-	}
-
-	return nil
-}
-
-func (r *Reader) startMessage(h frameHeader) error {
-	if r.messageOp != 0 {
-		return violation("new message inside a fragmented one")
-	}
-	r.message = r.message[:0]
-	if err := r.appendPayload(h); err != nil {
-		return err
-	}
-	r.messageOp = h.op
-
-	return nil
-}
-
-func (r *Reader) continueMessage(h frameHeader) error {
-	if r.messageOp == 0 {
-		return violation("continuation frame without a message")
-	}
-
-	return r.appendPayload(h)
 }
 
 // The size limit is checked before reading, so an oversized message is never buffered.
@@ -178,6 +168,7 @@ func (r *Reader) appendPayload(h frameHeader) error {
 	if h.length > uint64(r.limit-len(r.message)) {
 		return &ProtocolError{Code: CloseTooBig, Reason: fmt.Sprintf("message longer than %d bytes", r.limit)}
 	}
+
 	start := len(r.message)
 	r.message = slices.Grow(r.message, int(h.length))[:start+int(h.length)]
 	if _, err := io.ReadFull(r.src, r.message[start:]); err != nil {
@@ -186,18 +177,6 @@ func (r *Reader) appendPayload(h frameHeader) error {
 	unmask(r.message[start:], h.maskKey)
 
 	return nil
-}
-
-// UTF-8 (RFC 6455 §8.1) is checked once the message is whole, because a
-// character may straddle two fragments.
-func (r *Reader) finishMessage() (byte, []byte, error) {
-	op := r.messageOp
-	r.messageOp = 0
-	if op == OpText && !utf8.Valid(r.message) {
-		return 0, nil, &ProtocolError{Code: CloseInvalidPayload, Reason: "text message is not valid UTF-8"}
-	}
-
-	return op, r.message, nil
 }
 
 func violation(reason string) error {

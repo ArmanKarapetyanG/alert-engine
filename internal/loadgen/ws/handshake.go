@@ -21,7 +21,6 @@ const WriteTimeout = 10 * time.Second
 
 const (
 	protocolVersion = "13"
-	keySize         = 16
 	// acceptGUID is the fixed string of RFC 6455 §1.3.
 	acceptGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 )
@@ -36,12 +35,21 @@ func Upgrade(w http.ResponseWriter, r *http.Request) (net.Conn, *bufio.Reader, e
 		RefuseUpgrade(w, status, err)
 		return nil, nil, err
 	}
+
 	nc, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		http.Error(w, "websocket: cannot take over the connection", http.StatusInternalServerError)
 		return nil, nil, err
 	}
-	if err := switchProtocols(nc, r.Header.Get("Sec-WebSocket-Key")); err != nil {
+
+	response := "HTTP/1.1 101 Switching Protocols\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Accept: " + AcceptKey(r.Header.Get("Sec-WebSocket-Key")) + "\r\n\r\n"
+	if err = nc.SetWriteDeadline(time.Now().Add(WriteTimeout)); err == nil {
+		_, err = io.WriteString(nc, response)
+	}
+	if err != nil {
 		_ = nc.Close()
 		return nil, nil, err
 	}
@@ -64,8 +72,9 @@ func CheckUpgrade(r *http.Request) (int, error) {
 	if version := r.Header.Get("Sec-WebSocket-Version"); version != protocolVersion {
 		return http.StatusUpgradeRequired, fmt.Errorf("websocket version %q, want %s", version, protocolVersion)
 	}
+
 	key, err := base64.StdEncoding.DecodeString(r.Header.Get("Sec-WebSocket-Key"))
-	if err != nil || len(key) != keySize {
+	if err != nil || len(key) != 16 {
 		return http.StatusBadRequest, errors.New("Sec-WebSocket-Key is not 16 bytes in base64")
 	}
 
@@ -81,21 +90,9 @@ func RefuseUpgrade(w http.ResponseWriter, status int, err error) {
 	case http.StatusMethodNotAllowed:
 		w.Header().Set("Allow", http.MethodGet)
 	}
+
 	w.Header().Set("Connection", "close")
 	http.Error(w, err.Error(), status)
-}
-
-func switchProtocols(nc net.Conn, key string) error {
-	response := "HTTP/1.1 101 Switching Protocols\r\n" +
-		"Upgrade: websocket\r\n" +
-		"Connection: Upgrade\r\n" +
-		"Sec-WebSocket-Accept: " + AcceptKey(key) + "\r\n\r\n"
-	if err := nc.SetWriteDeadline(time.Now().Add(WriteTimeout)); err != nil {
-		return err
-	}
-	_, err := io.WriteString(nc, response)
-
-	return err
 }
 
 // AcceptKey is the Sec-WebSocket-Accept value for a Sec-WebSocket-Key.
@@ -111,6 +108,7 @@ func Linger(nc net.Conn, r io.Reader, d time.Duration) {
 	if cw, ok := nc.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 	}
+
 	_ = nc.SetReadDeadline(time.Now().Add(d))
 	_, _ = io.Copy(io.Discard, io.LimitReader(r, maxLingerBytes))
 	_ = nc.Close()

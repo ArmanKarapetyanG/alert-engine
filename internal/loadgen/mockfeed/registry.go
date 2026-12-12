@@ -44,6 +44,7 @@ func newRegistry(symbols, maxConns int) *registry {
 func (r *registry) reserve() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
 	if r.closed || r.live+r.reserved >= len(r.slots) {
 		return false
 	}
@@ -61,10 +62,12 @@ func (r *registry) release() {
 func (r *registry) register(c *conn, all bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
 	r.reserved--
 	if r.closed {
 		return false
 	}
+
 	c.slot = r.freeSlot()
 	r.slots[c.slot] = c
 	r.live++
@@ -99,6 +102,7 @@ func (r *registry) close() []*conn {
 func (r *registry) snapshot() []*conn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
 	out := make([]*conn, 0, r.live)
 	for _, c := range r.slots {
 		if c != nil {
@@ -139,8 +143,11 @@ func (r *registry) subscribe(slot, i int) {
 	if *word&bit != 0 {
 		return
 	}
+
 	if !r.subscribed(i) {
-		r.activate(i)
+		r.pos[i] = int32(len(r.active))
+		r.active = append(r.active, int32(i))
+		r.activeCount.Store(int64(len(r.active)))
 	}
 	*word |= bit
 	r.counts[slot]++
@@ -152,22 +159,13 @@ func (r *registry) unsubscribe(slot, i int) {
 	if *word&bit == 0 {
 		return
 	}
+
 	*word &^= bit
 	r.counts[slot]--
-	if !r.subscribed(i) {
-		r.deactivate(i)
+	if r.subscribed(i) {
+		return
 	}
-}
 
-// The caller holds mu.
-func (r *registry) activate(i int) {
-	r.pos[i] = int32(len(r.active))
-	r.active = append(r.active, int32(i))
-	r.activeCount.Store(int64(len(r.active)))
-}
-
-// The caller holds mu.
-func (r *registry) deactivate(i int) {
 	at, last := r.pos[i], len(r.active)-1
 	moved := r.active[last]
 	r.active[at], r.pos[moved] = moved, at

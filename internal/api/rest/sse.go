@@ -19,11 +19,13 @@ type eventStream struct {
 // openStream sets a deadline per write: the server's WriteTimeout would cut the stream.
 func openStream(w http.ResponseWriter, writeTimeout time.Duration) (*eventStream, error) {
 	controller := http.NewResponseController(w)
+
 	header := w.Header()
 	header.Set("Content-Type", "text/event-stream")
 	header.Set("Cache-Control", "no-cache")
 	header.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+
 	stream := &eventStream{writer: w, controller: controller, writeTimeout: writeTimeout}
 
 	return stream, stream.write([]byte(retryField))

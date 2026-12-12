@@ -81,6 +81,7 @@ func (c Config) Validate() error {
 			errs = append(errs, fmt.Errorf(format, args...))
 		}
 	}
+
 	replay := c.ReplayPath != ""
 	if !replay {
 		check(c.Symbols >= 1 && c.Symbols <= MaxSymbols, "--symbols %d: want 1 to %d", c.Symbols, MaxSymbols)

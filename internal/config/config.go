@@ -13,8 +13,6 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/pgpool"
 )
 
-const noEnvPrefix = ""
-
 // AppConfig holds application settings loaded from YAML and environment variables.
 type AppConfig struct {
 	AppName  string        `yaml:"appName" env:"APP_NAME"`
@@ -51,7 +49,7 @@ type RuntimeConfig struct {
 // New loads YAML configuration, applies environment overrides, and validates it.
 func New() (*AppConfig, error) {
 	cfg := &AppConfig{}
-	if err := conf.Load(cfg, noEnvPrefix); err != nil {
+	if err := conf.Load(cfg, ""); err != nil {
 		return nil, fmt.Errorf("load configuration: %w", err)
 	}
 

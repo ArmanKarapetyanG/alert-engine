@@ -32,6 +32,7 @@ func newReplayPump(f *Feed, rec *recording) *replayPump {
 func (p *replayPump) run(stop <-chan struct{}) {
 	ticker := time.NewTicker(wakeInterval)
 	defer ticker.Stop()
+
 	start := time.Now()
 	last, paused := start, time.Duration(0)
 	var next, loop int
@@ -42,6 +43,7 @@ func (p *replayPump) run(stop <-chan struct{}) {
 		case <-ticker.C:
 		case <-p.feed.room:
 		}
+
 		now := time.Now()
 		if p.feed.stalled(now) {
 			paused += now.Sub(last)
@@ -50,6 +52,7 @@ func (p *replayPump) run(stop <-chan struct{}) {
 			continue
 		}
 		last = now
+
 		pos := time.Duration(float64(now.Sub(start)-paused) * p.speed)
 		for p.batch(pos, &next, &loop) == maxBatchTicks {
 			select {
@@ -65,6 +68,7 @@ func (p *replayPump) run(stop <-chan struct{}) {
 func (p *replayPump) batch(pos time.Duration, next, loop *int) int {
 	lateBy := time.Duration(float64(catchUpWindow) * p.speed)
 	handled := 0
+
 	p.registry.mu.Lock()
 	p.yielded = false
 	for handled < maxBatchTicks && !p.yielded {
@@ -99,17 +103,14 @@ func (p *replayPump) batch(pos time.Duration, next, loop *int) int {
 	}
 	p.release()
 	p.registry.mu.Unlock()
-	p.publish()
 
-	return handled
-}
-
-func (p *replayPump) publish() {
 	stats := &p.feed.stats
 	stats.sent.Store(p.total)
 	stats.dup.Store(p.dups)
 	stats.behind.Store(p.behind)
 	stats.skipped.Store(p.skipped)
+
+	return handled
 }
 
 func (p *replayPump) target(time.Time) float64 {

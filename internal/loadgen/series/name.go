@@ -21,6 +21,7 @@ func Index(prefix, name string, n int) (int, bool) {
 	if !ok || len(digits) != nameDigits(n) {
 		return 0, false
 	}
+
 	number := 0
 	for _, c := range []byte(digits) {
 		if c < '0' || c > '9' || number > n {

@@ -44,6 +44,7 @@ func New(cfg Config) (*Feed, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+
 	f := &Feed{
 		cfg:             cfg,
 		log:             cfg.Log,
@@ -54,61 +55,41 @@ func New(cfg Config) (*Feed, error) {
 	if f.log == nil {
 		f.log = io.Discard
 	}
-	if err := f.buildPump(); err != nil {
-		return nil, err
+
+	if cfg.ReplayPath != "" {
+		rec, err := loadRecording(cfg.ReplayPath)
+		if err != nil {
+			return nil, err
+		}
+		f.universe = replayUniverse(rec.names, rec.entries)
+		f.registry = newRegistry(f.universe.size(), cfg.MaxConns)
+		f.pump = newReplayPump(f, rec)
+	} else {
+		f.universe = syntheticUniverse(cfg.Prefix, cfg.Symbols)
+		f.registry = newRegistry(cfg.Symbols, cfg.MaxConns)
+		f.pump = newSynthPump(f)
 	}
-	if err := f.startRecorder(); err != nil {
-		return nil, err
+
+	if cfg.RecordPath != "" {
+		rec, err := openRecorder(cfg.RecordPath, f.log)
+		if err != nil {
+			return nil, err
+		}
+		f.recorder = rec
+		if peak := cfg.Rate * cfg.Profile.Max(); peak > recordWarnRate {
+			fmt.Fprintf(f.log, "feed: warning: --record at a peak of %.0f ticks/s writes a line per tick and slows the pump; it is meant for rates up to %d\n", peak, recordWarnRate)
+		}
 	}
-	f.noteMessageLimit()
+
+	// The adapter of SPEC §5.4 subscribes to its whole set in one message: warn before it meets close 1009.
+	if size := subscribeAllSize(f.universe.names); size > cfg.MaxMessage {
+		fmt.Fprintf(f.log, "feed: note: a subscribe naming all %d symbols is %d bytes, above the %d-byte message limit, and gets close 1009; the live feed takes up to 1 MB: raise --max-message (up to %d), or use --firehose\n",
+			f.universe.size(), size, cfg.MaxMessage, MaxMessageLimit)
+	}
+
 	f.start = time.Now()
 
 	return f, nil
-}
-
-func (f *Feed) buildPump() error {
-	if f.cfg.ReplayPath == "" {
-		f.universe = syntheticUniverse(f.cfg.Prefix, f.cfg.Symbols)
-		f.registry = newRegistry(f.cfg.Symbols, f.cfg.MaxConns)
-		f.pump = newSynthPump(f)
-
-		return nil
-	}
-	rec, err := loadRecording(f.cfg.ReplayPath)
-	if err != nil {
-		return err
-	}
-	f.universe = replayUniverse(rec.names, rec.entries)
-	f.registry = newRegistry(f.universe.size(), f.cfg.MaxConns)
-	f.pump = newReplayPump(f, rec)
-
-	return nil
-}
-
-func (f *Feed) startRecorder() error {
-	if f.cfg.RecordPath == "" {
-		return nil
-	}
-	rec, err := openRecorder(f.cfg.RecordPath, f.log)
-	if err != nil {
-		return err
-	}
-	f.recorder = rec
-	if peak := f.cfg.Rate * f.cfg.Profile.Max(); peak > recordWarnRate {
-		fmt.Fprintf(f.log, "feed: warning: --record at a peak of %.0f ticks/s writes a line per tick and slows the pump; it is meant for rates up to %d\n", peak, recordWarnRate)
-	}
-
-	return nil
-}
-
-// noteMessageLimit warns of close 1009: the adapter of SPEC §5.4 subscribes to its whole set in one message.
-func (f *Feed) noteMessageLimit() {
-	size := subscribeAllSize(f.universe.names)
-	if size <= f.cfg.MaxMessage {
-		return
-	}
-	fmt.Fprintf(f.log, "feed: note: a subscribe naming all %d symbols is %d bytes, above the %d-byte message limit, and gets close 1009; the live feed takes up to 1 MB: raise --max-message (up to %d), or use --firehose\n",
-		f.universe.size(), size, f.cfg.MaxMessage, MaxMessageLimit)
 }
 
 // subscribeAllSize is the length of a subscribe message naming every symbol.
@@ -127,6 +108,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		_ = f.recorder.close()
@@ -134,9 +116,13 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	fmt.Fprintf(f.log, "feed: listening on %s: %s\n", listener.Addr(), f.describe())
 
-	ctx, cancel := withDuration(ctx, cfg.Duration)
-	defer cancel()
+	if cfg.Duration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cfg.Duration)
+		defer cancel()
+	}
 	summary, err := f.Serve(ctx, listener)
+
 	if cfg.SummaryPath != "" {
 		if writeErr := summary.WriteFile(cfg.SummaryPath); writeErr != nil {
 			err = errors.Join(err, fmt.Errorf("summary: %w", writeErr))
@@ -145,14 +131,6 @@ func Run(ctx context.Context, cfg Config) error {
 	fmt.Fprintln(f.log, summary.Line())
 
 	return err
-}
-
-func withDuration(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	if d <= 0 {
-		return ctx, func() {}
-	}
-
-	return context.WithTimeout(ctx, d)
 }
 
 func (f *Feed) describe() string {

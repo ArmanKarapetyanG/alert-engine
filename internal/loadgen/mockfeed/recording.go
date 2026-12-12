@@ -61,10 +61,12 @@ func loadRecording(path string) (*recording, error) {
 	if len(recorded.prices) == 0 {
 		return nil, fmt.Errorf("%s: no price frames", path)
 	}
+
 	names := recorded.symbols()
 	if len(names) > MaxSymbols {
 		return nil, fmt.Errorf("%s: %d symbols, more than %d", path, len(names), MaxSymbols)
 	}
+
 	rec := &recording{names: names, entries: recorded.entries}
 	rec.schedule(recorded.prices)
 
@@ -98,6 +100,7 @@ func (rf *recordedFrames) addLine(text []byte) error {
 	if len(bytes.TrimSpace(text)) == 0 {
 		return nil
 	}
+
 	var line struct {
 		TMs int64  `json:"t_ms"`
 		Raw string `json:"raw"`
@@ -109,9 +112,13 @@ func (rf *recordedFrames) addLine(text []byte) error {
 	if !ok {
 		return nil
 	}
+
 	switch {
 	case ev.Event == "price" && ev.Symbol != "":
-		return rf.addPrice(recordedPrice{tMs: line.TMs, symbol: ev.Symbol, raw: line.Raw})
+		if len(line.Raw) >= maxReplayPayloadLen || len(rf.prices) == maxReplayFrames {
+			return fmt.Errorf("frame over 64 KiB or more than %d frames", maxReplayFrames)
+		}
+		rf.prices = append(rf.prices, recordedPrice{tMs: line.TMs, symbol: ev.Symbol, raw: line.Raw})
 	case ev.Event == "subscribe-status":
 		return rf.addEntries(ev.Success)
 	}
@@ -124,15 +131,6 @@ func decodeEvent(raw string) (recordedEvent, bool) {
 	err := json.Unmarshal([]byte(raw), &ev)
 
 	return ev, err == nil
-}
-
-func (rf *recordedFrames) addPrice(price recordedPrice) error {
-	if len(price.raw) >= maxReplayPayloadLen || len(rf.prices) == maxReplayFrames {
-		return fmt.Errorf("frame over 64 KiB or more than %d frames", maxReplayFrames)
-	}
-	rf.prices = append(rf.prices, price)
-
-	return nil
 }
 
 func (rf *recordedFrames) addEntries(success []json.RawMessage) error {
@@ -170,6 +168,7 @@ func (r *recording) schedule(prices []recordedPrice) {
 	for i, name := range r.names {
 		index[name] = int32(i)
 	}
+
 	first, at := prices[0].tMs, time.Duration(0)
 	for _, price := range prices {
 		// Arrival times never go back, so the schedule is monotonic.
@@ -178,14 +177,9 @@ func (r *recording) schedule(prices []recordedPrice) {
 		r.data = ws.AppendFrame(r.data, ws.OpText, []byte(price.raw))
 		r.frames = append(r.frames, replayFrame{at: at, symbol: index[price.symbol], start: start, end: len(r.data)})
 	}
-	r.cycle = cycleLength(at, len(r.frames))
-}
 
-// cycleLength is the span plus a mean gap before the loop starts again; a lone frame loops every second.
-func cycleLength(span time.Duration, n int) time.Duration {
-	if n <= 1 {
-		return time.Second
+	r.cycle = time.Second
+	if n := len(r.frames); n > 1 {
+		r.cycle = max(at+at/time.Duration(n-1), time.Millisecond)
 	}
-
-	return max(span+span/time.Duration(n-1), time.Millisecond)
 }
