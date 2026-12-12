@@ -36,6 +36,7 @@ func New(cfg *config.AppConfig, logger *slog.Logger, diagnostics *diag.Server) (
 	engine := httpx.New(logger.With("component", "http"))
 	httpx.Health(engine, buildinfo.Version, cfg.Runtime.HealthCheckTimeout,
 		map[string]func(context.Context) error{postgresName: pool.Ping})
+	httpx.OpenAPI(engine)
 	httpx.Static(engine, web.Files)
 
 	domains, err := wireDomains(cfg, logger, pool, engine)

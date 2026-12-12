@@ -177,8 +177,17 @@ func TestFeed(t *testing.T) {
 		<-out
 	}
 	expectTick("C/D")
-	if !feed.Connected() {
-		t.Fatal("not connected after reconnect")
+	// The writer goroutine records the refusal after the reader saw it: wait for it.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		status := feed.Status()
+		if status.Connected && status.Subscribed == 2 && slices.Equal(status.Rejected, []string{"BAD/X"}) && !status.LastTick.IsZero() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status after reconnect %+v, want connected, 2 subscribed, BAD/X rejected, a last tick", status)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	cancel()

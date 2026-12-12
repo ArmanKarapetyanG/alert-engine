@@ -10,7 +10,11 @@ import (
 	alertcontroller "github.com/ArmanKarapetyanG/alert-engine/app/alert/controller"
 	alertrepository "github.com/ArmanKarapetyanG/alert-engine/app/alert/repository"
 	alertservice "github.com/ArmanKarapetyanG/alert-engine/app/alert/service"
+	dailycontroller "github.com/ArmanKarapetyanG/alert-engine/app/daily/controller"
+	dailyservice "github.com/ArmanKarapetyanG/alert-engine/app/daily/service"
 	"github.com/ArmanKarapetyanG/alert-engine/app/market"
+	marketcontroller "github.com/ArmanKarapetyanG/alert-engine/app/market/controller"
+	marketservice "github.com/ArmanKarapetyanG/alert-engine/app/market/service"
 	marketworker "github.com/ArmanKarapetyanG/alert-engine/app/market/worker"
 	"github.com/ArmanKarapetyanG/alert-engine/app/rule"
 	rulecontroller "github.com/ArmanKarapetyanG/alert-engine/app/rule/controller"
@@ -31,8 +35,9 @@ const feedQueue = 16384
 
 // wireDomains builds the domains of app/ and connects them by events: the rules
 // service publishes rule changes, the stream event loop subscribes, and the
-// feed follows the loop's live symbols. The returned workers start after
-// postgres and before http, so the first request already sees every rule.
+// feed follows the loop's live symbols. Daily data comes from the one Twelve
+// Data REST client. The returned workers start after postgres and before http,
+// so the first request already sees every rule.
 func wireDomains(cfg *config.AppConfig, logger *slog.Logger, pool *pgxpool.Pool, engine *gin.Engine) ([]lifecycle.Component, error) {
 	key, err := cfg.TwelveData.Key()
 	if err != nil {
@@ -41,7 +46,8 @@ func wireDomains(cfg *config.AppConfig, logger *slog.Logger, pool *pgxpool.Pool,
 
 	rules := rulerepository.New(pool, logger.With("component", "rules"))
 	created, deleted := &event.Topic[rule.Created]{}, &event.Topic[rule.Deleted]{}
-	rulecontroller.New(ruleservice.New(rules, created, deleted), logger.With("component", "rules")).Register(engine)
+	ruleService := ruleservice.New(rules, created, deleted)
+	rulecontroller.New(ruleService, logger.With("component", "rules")).Register(engine)
 
 	alertcontroller.New(alertservice.New(alertrepository.New(pool)), logger.With("component", "alerts")).Register(engine)
 
@@ -51,13 +57,23 @@ func wireDomains(cfg *config.AppConfig, logger *slog.Logger, pool *pgxpool.Pool,
 	deleted.Subscribe(loop.RuleDeleted)
 	streamcontroller.New(loop, cfg.Eval.Token, logger.With("component", "stream")).Register(engine)
 
+	marketData := marketservice.New(marketservice.Config{
+		BaseURL:          cfg.TwelveData.RESTURL,
+		APIKey:           key,
+		CreditsPerMinute: cfg.TwelveData.CreditsPerMinute,
+	}, logger.With("component", "twelvedata"))
+	dailycontroller.New(dailyservice.New(marketData, ruleService), logger.With("component", "daily")).Register(engine)
+
 	components := []lifecycle.Component{{Name: "stream", Start: loop.Start, Run: loop.Run}}
 	if cfg.TwelveData.WSURL == "" {
 		logger.Warn("the feed is off: twelveData.wsURL is empty")
+		marketcontroller.New(nil).Register(engine)
+
 		return components, nil
 	}
 	feed := marketworker.New(marketworker.Config{URL: cfg.TwelveData.WSURL, APIKey: key},
 		loop.Symbols, loop.SymbolsChanged(), ticks, logger.With("component", "feed"))
+	marketcontroller.New(feed.Status).Register(engine)
 
 	return append(components, lifecycle.Component{Name: "feed", Run: feed.Run}), nil
 }

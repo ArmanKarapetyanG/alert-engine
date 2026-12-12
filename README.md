@@ -120,7 +120,8 @@ cmd/loadgen          mock Twelve Data feed
 app/rule             rules: the rule language (condition), API, validation, SQL
 app/alert            alerts: API, SQL
 app/stream           the tick path: state machine, event loop, POST /eval/ticks
-app/market           Twelve Data: the WebSocket feed (REST client next)
+app/market           Twelve Data: the WebSocket feed, the one REST client (credits, cache)
+app/daily            daily rules: backtest on daily candles and fundamentals
 internal/command     cobra commands: serve, healthcheck
 internal/app         component wiring and start/stop order
 internal/platform    config, HTTP engine (gin), events, lifecycle, diagnostics
@@ -145,3 +146,7 @@ decision, reason. The design itself is [docs/DESIGN.md](docs/DESIGN.md).
 - 12:44 Unknown top-level keys of a rule are ignored, unknown keys inside a condition are a `400`: a typo in a condition must not pass silently.
 - 12:46 The SSE helper, the stream test and the loadgen stubs are deleted: nothing uses them.
 - 12:58 `rules.condition` is `json`, not `jsonb`: `GET /rules` returns a condition as it was written.
+- 13:10 The credit budget is a sliding minute (never more than the limit in any 60 s), not a calendar-minute counter: it holds wherever Twelve Data starts its minutes. After a `429` nothing is sent until the next calendar minute.
+- 13:12 An indicator with several outputs (`macd`, `bbands`) is one number through `"output"` in the operand; without it the value under the indicator's own name is used, else the first one the API returns (`upper_band`).
+- 13:15 `GET /api/feed` reports the WebSocket feed (connected, subscribed, rejected symbols): a rejected symbol explains a stream rule that never fires.
+- 13:18 A daily candle is closed when its date is before today in the exchange's time zone (UTC for forex and crypto): the API returns today's open candle too.

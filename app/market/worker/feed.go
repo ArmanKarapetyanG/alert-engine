@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -33,6 +35,8 @@ const (
 	syncInterval = 2 * time.Second
 	// maxLoggedFails bounds the symbol names in one subscribe-status log line.
 	maxLoggedFails = 20
+	// maxListedRejected bounds the rejected symbol names in a Status.
+	maxListedRejected = 100
 )
 
 var (
@@ -56,14 +60,30 @@ type Config struct {
 	APIKey string // sent in the X-TD-APIKEY header; empty for the mock
 }
 
+// Status is what the feed reports about itself.
+type Status struct {
+	Connected  bool
+	Subscribed int       // symbols sent to the feed and not refused
+	Rejected   []string  // symbols the feed refused, sorted, at most maxListedRejected
+	LastTick   time.Time // arrival of the latest price event; zero before the first
+}
+
+// subscriptions is the part of Status the writer of a session owns.
+type subscriptions struct {
+	subscribed int
+	rejected   []string
+}
+
 // Feed keeps the WebSocket connection and sends every price event to its out channel.
 type Feed struct {
-	cfg       Config
-	symbols   func() []string
-	changed   <-chan struct{}
-	out       chan<- market.Tick
-	logger    *slog.Logger
-	connected atomic.Bool
+	cfg           Config
+	symbols       func() []string
+	changed       <-chan struct{}
+	out           chan<- market.Tick
+	logger        *slog.Logger
+	connected     atomic.Bool
+	lastTick      atomic.Int64 // Unix ns
+	subscriptions atomic.Pointer[subscriptions]
 }
 
 // New returns a feed; symbols returns the wanted set and a receive on changed means that set changed.
@@ -71,9 +91,17 @@ func New(cfg Config, symbols func() []string, changed <-chan struct{}, out chan<
 	return &Feed{cfg: cfg, symbols: symbols, changed: changed, out: out, logger: logger}
 }
 
-// Connected reports whether a connection is open now.
-func (f *Feed) Connected() bool {
-	return f.connected.Load()
+// Status returns a snapshot; it is safe to call from any goroutine.
+func (f *Feed) Status() Status {
+	status := Status{Connected: f.connected.Load()}
+	if subs := f.subscriptions.Load(); subs != nil {
+		status.Subscribed, status.Rejected = subs.subscribed, subs.rejected
+	}
+	if ns := f.lastTick.Load(); ns != 0 {
+		status.LastTick = time.Unix(0, ns)
+	}
+
+	return status
 }
 
 // Run connects and reconnects until ctx ends, then returns nil.
@@ -199,6 +227,7 @@ func (f *Feed) read(ctx context.Context, conn *websocket.Conn, delivered *atomic
 		}
 
 		ticksTotal.Inc()
+		f.lastTick.Store(time.Now().UnixNano())
 		select {
 		case f.out <- tick: // a full out blocks the reader: that is the feed's bound
 		case <-ctx.Done():
@@ -215,6 +244,10 @@ func (f *Feed) write(ctx context.Context, conn *websocket.Conn, readDone <-chan 
 	}
 	sent := map[string]bool{}     // bounded by the wanted set
 	rejected := map[string]bool{} // bounded by what was sent; forgotten at reconnect
+	report := func() {
+		names := slices.Sorted(maps.Keys(rejected))
+		f.subscriptions.Store(&subscriptions{subscribed: len(sent), rejected: names[:min(len(names), maxListedRejected)]})
+	}
 	var lastSync time.Time
 	sync := func() error {
 		lastSync = time.Now()
@@ -251,6 +284,8 @@ func (f *Feed) write(ctx context.Context, conn *websocket.Conn, readDone <-chan 
 				delete(sent, s)
 			}
 		}
+		report()
+
 		return nil
 	}
 
@@ -288,6 +323,7 @@ func (f *Feed) write(ctx context.Context, conn *websocket.Conn, readDone <-chan 
 				rejected[s] = true
 				delete(sent, s)
 			}
+			report()
 			f.logger.Warn("feed rejected symbols", "count", len(names), "symbols", names[:min(len(names), maxLoggedFails)])
 		}
 	}

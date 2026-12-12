@@ -20,7 +20,7 @@ func Execute() int {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCommand(), healthcheckCommand())
+	root.AddCommand(serveCommand(), healthcheckCommand(), probeCommand())
 
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "alertd: %v\n", err)
