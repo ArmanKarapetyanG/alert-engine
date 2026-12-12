@@ -60,7 +60,7 @@ func (c *Controller) post(ctx *gin.Context) {
 		Ticks json.RawMessage `json:"ticks"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
-		httpx.Fail(ctx, http.StatusBadRequest, "body is not a valid JSON object: %v; send {\"ticks\": [...]}", err)
+		httpx.Fail(ctx, http.StatusBadRequest, "body is not a valid JSON object: %s; send {\"ticks\": [...]}", httpx.BodyFault(err))
 		return
 	}
 	var raws []json.RawMessage

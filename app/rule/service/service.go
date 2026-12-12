@@ -15,6 +15,7 @@ import (
 	"github.com/ArmanKarapetyanG/alert-engine/app/rule"
 	"github.com/ArmanKarapetyanG/alert-engine/app/rule/condition"
 	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/event"
+	"github.com/ArmanKarapetyanG/alert-engine/internal/platform/httpx"
 )
 
 // Bounds of one rule and of one user (docs/DESIGN.md "Bounds").
@@ -54,7 +55,7 @@ func (s *Service) Create(ctx context.Context, userID string, body []byte) (*rule
 		Condition json.RawMessage `json:"condition"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
-		return nil, invalid("body: must be a JSON object with symbols and condition: %v", err)
+		return nil, invalid("body: must be a JSON object with symbols and condition: %s", httpx.BodyFault(err))
 	}
 
 	r := &rule.Rule{UserID: userID}
@@ -106,7 +107,7 @@ func (s *Service) Create(ctx context.Context, userID string, body []byte) (*rule
 		case err != nil:
 		case spec.Interval == condition.IntervalDaily:
 			daily = spec.String()
-			err = indicator.CheckOutput(spec.Name, params.Get("output"))
+			err = indicator.CheckDaily(spec.Name, params.Get("output"))
 		default:
 			onStream = spec.String()
 			_, err = indicator.New(spec.Name, params)

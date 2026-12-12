@@ -56,6 +56,8 @@ func TestEvalTicks(t *testing.T) {
 			`{"error":"ticks[0].price is required: a JSON number such as 1.0849"}`, 0},
 		{"timestamp is not RFC 3339", `{"ticks": [{"symbol": "EVAL:A", "price": 1, "timestamp": "12.12.2026 15:00"}]}`, nil, http.StatusBadRequest,
 			`{"error":"ticks[0].timestamp is required: an RFC 3339 string such as \"2026-12-12T15:00:00.120Z\""}`, 0},
+		{"body of another JSON type", `[1, 2]`, nil, http.StatusBadRequest,
+			`{"error":"body is not a valid JSON object: got a JSON array; send {\"ticks\": [...]}"}`, 0},
 		{"no ticks", `{}`, nil, http.StatusBadRequest,
 			`{"error":"ticks is required: send {\"ticks\": [{\"symbol\": \"EVAL:A\", \"price\": 1.0849, \"timestamp\": \"2026-12-12T15:00:00.120Z\"}]}"}`, 0},
 	}

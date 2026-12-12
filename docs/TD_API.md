@@ -78,6 +78,9 @@ per-minute limit; the daily pair appears only on Basic. Source: https://twelveda
 dates, order, timezone, dp, adjust, exchange, mic_code, type) plus its own. Cost "1 per symbol".
 `include_ohlc=true` adds `open, high, low, close, volume` to each value: bars and indicator in one call.
 `GET /technical_indicators` lists all indicators with parameter defaults and ranges and output names.
+Checked with a real response on 12.12 at 15:39: `data` is an object keyed by name, 112 names, 10 of them
+with `enable: false` (`acos`, `asin`, `atan`, `cos`, `cosh`, `mavp`, `sin`, `sinh`, `tan`, `tanh`). The keys of
+`output_values` are in alphabetical order, not in the order of `values`: they do not say which line is first.
 Source: https://twelvedata.com/docs/llms/technical-indicators.md and the per-indicator pages.
 
 | Path | Parameters (default) | Value keys in `values[]` |

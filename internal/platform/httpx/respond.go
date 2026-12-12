@@ -3,6 +3,8 @@
 package httpx
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -19,6 +21,17 @@ const (
 // Fail ends the request with the error shape of the API: {"error": "<what to fix>"}.
 func Fail(c *gin.Context, status int, format string, args ...any) {
 	c.AbortWithStatusJSON(status, gin.H{"error": fmt.Sprintf(format, args...)})
+}
+
+// BodyFault says why a request body is not the JSON object an endpoint takes,
+// without the Go type names of the decoder's own message.
+func BodyFault(err error) string {
+	var mismatch *json.UnmarshalTypeError
+	if errors.As(err, &mismatch) {
+		return "got a JSON " + mismatch.Value
+	}
+
+	return err.Error()
 }
 
 // FormatTime renders t as RFC 3339 in UTC with milliseconds, or with

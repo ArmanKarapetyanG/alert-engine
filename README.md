@@ -67,7 +67,8 @@ Operands: `{"value": 1.085}`, `{"price": {}}`, `{"indicator": {"name", "interval
 `crosses_above`, `crosses_below`. Every error is `{"error": "<JSON path>: <what to fix>"}`.
 
 - A rule with a `1day` indicator, a `field` or `news` is a **daily rule**: it is evaluated on the latest
-  closed daily candle (and on every fresh news item) and can be backtested. Any Twelve Data indicator works.
+  closed daily candle (and on every fresh news item) and can be backtested. Any Twelve Data indicator works:
+  a name its `/technical_indicators` list does not have is a `400`.
 - Every other rule is a **stream rule**: it is evaluated on every tick of its symbols. Indicators on the
   stream (`1min` ... `4h`) are computed by the engine on candles it builds from the ticks: `sma`, `ema`,
   `rsi`, `macd`, `bbands`, `roc`, with the API's parameter names and defaults.
@@ -221,7 +222,8 @@ scripts              deploy, server bootstrap, feed recording and analysis
 
 Extending: a new operand is one file in `app/rule/condition` and one line in its registry (see `news.go`);
 a new operator is one line in `operator.go`; a new stream indicator is one file in `app/market/indicator`
-and one line in its registry; a new fundamentals endpoint needs no code (`field` takes any endpoint).
+and one line in its registry; a new API indicator for daily rules is one name in `api.go` there; a new
+fundamentals endpoint needs no code (`field` takes any endpoint).
 
 ## Prepared before the event
 
@@ -260,3 +262,4 @@ decision, reason. The design itself is [docs/DESIGN.md](docs/DESIGN.md).
 - 15:05 A review of the engine before the feature stop found no failing check and three reliability gaps, all closed. A `DELETE` whose client hung up could leave the engines watching the rule: the deletion is now announced with a context the client cannot cancel. The warm-up of live series spent interactive credits: it uses the background share, as the design says. A deleted rule left its stored state behind (the last tick of a live symbol, candles, the news mark), and a restart could hand it to a later rule on the same symbol: that state is now deleted in the commit of the deletion and at start-up.
 - 15:15 The public evals create a rule and backtest it at once, so the backtest asks for what the daily worker has just started to fetch. It shares that request when it is on the wire, but no longer waits with it when it is held back for the reserve: it sends its own, for one credit more.
 - 15:35 `detected_at` keeps the clock's full precision. It was cut to the millisecond while a WebSocket tick's arrival time was not, so on production an alert could show `detected_at` up to 1 ms before `triggered_at`.
+- 15:45 A `1day` indicator must be a name of the API's `/technical_indicators` list (112 names, taken from a real response): a typo used to be accepted and the rule then never fired. A request body of another JSON type is described without the decoder's Go type names.
